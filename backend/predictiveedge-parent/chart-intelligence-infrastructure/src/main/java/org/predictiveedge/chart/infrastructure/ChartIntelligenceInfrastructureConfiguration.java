@@ -59,6 +59,13 @@ public class ChartIntelligenceInfrastructureConfiguration {
     }
 
     @Bean
+    LevelOneCommand levelOneCommand(ObjectMapper json,
+            @Value("${predictiveedge.ai.level-one.system-prompt:}") String systemPrompt,
+            @Value("${predictiveedge.ai.level-one.enabled-strategies:}") String enabledStrategies) {
+        return new LevelOneCommand(json, systemPrompt, enabledStrategies);
+    }
+
+    @Bean
     org.predictiveedge.chart.application.AnalysisRunHistoryStore analysisRunHistoryStore(JdbcTemplate jdbc) {
         return new JdbcAnalysisRunHistoryStore(jdbc);
     }
@@ -151,11 +158,12 @@ public class ChartIntelligenceInfrastructureConfiguration {
             @Value("${predictiveedge.ai.ollama.context-window-tokens:32768}") int contextTokens,
             @Value("${predictiveedge.ai.ollama.maximum-output-tokens:2048}") int outputTokens,
             StageOneIntelligenceEvidenceCollector intelligence, StageOneGoldenCopyFactory goldenCopies,
-            StageOneActivityStore store) {
+            StageOneActivityStore store, LevelOneCommand command) {
         Duration timeout = Duration.ofSeconds(timeoutSeconds);
-        return new OllamaMarketScreenAnalysisAdapter(json,
-                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), endpoint, model,
-                timeout, contextTokens, outputTokens, Clock.systemUTC(), intelligence, goldenCopies, store);
+        var transport = new OllamaStructuredChatCompletionTransport(json,
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), endpoint, timeout, contextTokens);
+        return new OllamaMarketScreenAnalysisAdapter(json, transport, model, outputTokens, contextTokens,
+                Clock.systemUTC(), intelligence, goldenCopies, store, command);
     }
 
     @Bean
@@ -167,16 +175,17 @@ public class ChartIntelligenceInfrastructureConfiguration {
             @Value("${predictiveedge.ai.openrouter.endpoint:https://openrouter.ai/api/v1/chat/completions}") URI endpoint,
             @Value("${predictiveedge.ai.openrouter.timeout-seconds:180}") long timeoutSeconds,
             @Value("${predictiveedge.ai.openrouter.level-one-maximum-output-tokens:2048}") int outputTokens,
+            @Value("${predictiveedge.ai.openrouter.level-one-context-window-tokens:65536}") int contextTokens,
             @Value("${predictiveedge.ai.openrouter.application-url:}") String applicationUrl,
             @Value("${predictiveedge.ai.openrouter.application-name:PredictiveEdge}") String applicationName,
             StageOneIntelligenceEvidenceCollector intelligence, StageOneGoldenCopyFactory goldenCopies,
-            StageOneActivityStore store) {
+            StageOneActivityStore store, LevelOneCommand command) {
         Duration timeout = Duration.ofSeconds(timeoutSeconds);
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
         var transport = new OpenRouterStructuredChatCompletionTransport(json, http, endpoint, timeout,
                 apiKey, applicationUrl, applicationName);
-        return new OllamaMarketScreenAnalysisAdapter(json, transport, model, outputTokens, Clock.systemUTC(),
-                intelligence, goldenCopies, store);
+        return new OllamaMarketScreenAnalysisAdapter(json, transport, model, outputTokens, contextTokens, Clock.systemUTC(),
+                intelligence, goldenCopies, store, command);
     }
 
     @Bean

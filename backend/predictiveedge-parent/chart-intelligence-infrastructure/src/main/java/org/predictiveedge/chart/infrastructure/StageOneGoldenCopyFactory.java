@@ -22,9 +22,15 @@ final class StageOneGoldenCopyFactory {
     }
 
     StageOneAiResult freeze(String category, String evidenceJson, PreOpenOllamaAnalysis analysis) {
-        String fingerprint = sha256(evidenceJson + "\n" + write(fingerprintPayload(analysis)));
-        var goldenCopy = new StageOneGoldenCopy(StageOneIntelligenceEvidenceCollector.SCHEMA_VERSION,
-                category, clock.instant(), fingerprint, evidenceJson, analysis, "OPTIONAL_ON_REQUEST");
+        return freeze(category, StageOneIntelligenceEvidenceCollector.SCHEMA_VERSION, evidenceJson, analysis, null);
+    }
+
+    StageOneAiResult freeze(String category, String version, String evidenceJson,
+            PreOpenOllamaAnalysis analysis, String levelOneResultJson) {
+        String fingerprint = sha256(evidenceJson + "\n" + write(fingerprintPayload(analysis))
+                + (levelOneResultJson == null ? "" : "\n" + levelOneResultJson));
+        var goldenCopy = new StageOneGoldenCopy(version, category, clock.instant(), fingerprint,
+                evidenceJson, analysis, "OPTIONAL_ON_REQUEST", levelOneResultJson);
         return new StageOneAiResult(analysis, goldenCopy);
     }
 
@@ -51,7 +57,7 @@ final class StageOneGoldenCopyFactory {
         }
     }
 
-    private static String sha256(String value) {
+    static String sha256(String value) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(value.getBytes(StandardCharsets.UTF_8)));
