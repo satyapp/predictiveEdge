@@ -24,7 +24,7 @@ final class StageOneGoldenCopyFactory {
     StageOneAiResult freeze(String category, String evidenceJson, PreOpenOllamaAnalysis analysis) {
         String fingerprint = sha256(evidenceJson + "\n" + write(fingerprintPayload(analysis)));
         var goldenCopy = new StageOneGoldenCopy(StageOneIntelligenceEvidenceCollector.SCHEMA_VERSION,
-                category, clock.instant(), fingerprint, evidenceJson, analysis, "PLANNED_PHASE_2");
+                category, clock.instant(), fingerprint, evidenceJson, analysis, "OPTIONAL_ON_REQUEST");
         return new StageOneAiResult(analysis, goldenCopy);
     }
 

@@ -23,7 +23,7 @@ class StageOneGoldenCopyFactoryTest {
 
         assertThat(result.analysis()).isEqualTo(analysis);
         assertThat(result.goldenCopy().stageOneAnalysis()).isEqualTo(analysis);
-        assertThat(result.goldenCopy().stageTwoStatus()).isEqualTo("PLANNED_PHASE_2");
+        assertThat(result.goldenCopy().stageTwoStatus()).isEqualTo("OPTIONAL_ON_REQUEST");
         assertThat(result.goldenCopy().sourceFingerprint()).hasSize(64);
     }
 }
