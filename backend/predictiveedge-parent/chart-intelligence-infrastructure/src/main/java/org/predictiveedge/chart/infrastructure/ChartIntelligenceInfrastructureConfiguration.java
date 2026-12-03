@@ -32,6 +32,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 @Configuration(proxyBeanMethods = false)
@@ -140,6 +141,8 @@ public class ChartIntelligenceInfrastructureConfiguration {
     }
 
     @Bean
+    @ConditionalOnProperty(prefix = "predictiveedge.ai.level-one", name = "provider",
+            havingValue = "ollama", matchIfMissing = true)
     org.predictiveedge.chart.application.MarketScreenOllamaAnalysisPort marketScreenOllamaAnalysisPort(
             ObjectMapper json,
             @Value("${predictiveedge.ai.ollama.model:qwen3:8b}") String model,
@@ -153,5 +156,44 @@ public class ChartIntelligenceInfrastructureConfiguration {
         return new OllamaMarketScreenAnalysisAdapter(json,
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), endpoint, model,
                 timeout, contextTokens, outputTokens, Clock.systemUTC(), intelligence, goldenCopies, store);
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "predictiveedge.ai.level-one", name = "provider", havingValue = "openrouter")
+    org.predictiveedge.chart.application.MarketScreenOllamaAnalysisPort openRouterMarketScreenAnalysisPort(
+            ObjectMapper json,
+            @Value("${predictiveedge.ai.openrouter.api-key:}") String apiKey,
+            @Value("${predictiveedge.ai.openrouter.level-one-model:anthropic/claude-haiku-5.5}") String model,
+            @Value("${predictiveedge.ai.openrouter.endpoint:https://openrouter.ai/api/v1/chat/completions}") URI endpoint,
+            @Value("${predictiveedge.ai.openrouter.timeout-seconds:180}") long timeoutSeconds,
+            @Value("${predictiveedge.ai.openrouter.level-one-maximum-output-tokens:2048}") int outputTokens,
+            @Value("${predictiveedge.ai.openrouter.application-url:}") String applicationUrl,
+            @Value("${predictiveedge.ai.openrouter.application-name:PredictiveEdge}") String applicationName,
+            StageOneIntelligenceEvidenceCollector intelligence, StageOneGoldenCopyFactory goldenCopies,
+            StageOneActivityStore store) {
+        Duration timeout = Duration.ofSeconds(timeoutSeconds);
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        var transport = new OpenRouterStructuredChatCompletionTransport(json, http, endpoint, timeout,
+                apiKey, applicationUrl, applicationName);
+        return new OllamaMarketScreenAnalysisAdapter(json, transport, model, outputTokens, Clock.systemUTC(),
+                intelligence, goldenCopies, store);
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "predictiveedge.ai.level-two", name = "provider", havingValue = "openrouter")
+    org.predictiveedge.chart.application.AdvancedAnalysisPort openRouterAdvancedAnalysisPort(
+            ObjectMapper json,
+            @Value("${predictiveedge.ai.openrouter.api-key:}") String apiKey,
+            @Value("${predictiveedge.ai.openrouter.level-two-model:openai/gpt-6.2-sol}") String model,
+            @Value("${predictiveedge.ai.openrouter.endpoint:https://openrouter.ai/api/v1/chat/completions}") URI endpoint,
+            @Value("${predictiveedge.ai.openrouter.timeout-seconds:180}") long timeoutSeconds,
+            @Value("${predictiveedge.ai.openrouter.level-two-maximum-output-tokens:4096}") int outputTokens,
+            @Value("${predictiveedge.ai.openrouter.application-url:}") String applicationUrl,
+            @Value("${predictiveedge.ai.openrouter.application-name:PredictiveEdge}") String applicationName) {
+        Duration timeout = Duration.ofSeconds(timeoutSeconds);
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        var transport = new OpenRouterStructuredChatCompletionTransport(json, http, endpoint, timeout,
+                apiKey, applicationUrl, applicationName);
+        return new OpenRouterAdvancedAnalysisAdapter(json, transport, model, outputTokens, Clock.systemUTC());
     }
 }

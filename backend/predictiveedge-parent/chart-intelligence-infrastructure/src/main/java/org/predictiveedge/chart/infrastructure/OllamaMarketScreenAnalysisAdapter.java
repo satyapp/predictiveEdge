@@ -4,11 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -27,7 +24,7 @@ import org.predictiveedge.chart.application.StageOneActivityStore;
 import org.predictiveedge.chart.application.StageOneAiResult;
 import org.predictiveedge.chart.domain.IntradaySetupAction;
 
-/** Local-model interpretation of deterministic Top Gainer/Loser historical evidence. */
+/** Provider-neutral Stage-1 interpretation of deterministic Top Gainer/Loser historical evidence. */
 public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOllamaAnalysisPort {
     private static final String SYSTEM = """
             You are PredictiveEdge's preliminary NSE market-screen analyst. Use only supplied deterministic facts.
@@ -39,8 +36,8 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
             supplementary context to change a deterministic action.
             This is a watchlist assessment, never an executable order or final recommendation.
             """;
-    private final ObjectMapper json; private final HttpClient http; private final URI endpoint;
-    private final String model; private final Duration timeout; private final int contextTokens;
+    private final ObjectMapper json; private final StructuredChatCompletionTransport transport;
+    private final String model;
     private final int outputTokens; private final Clock clock;
     private final StageOneIntelligenceEvidenceCollector intelligence;
     private final StageOneGoldenCopyFactory goldenCopies;
@@ -51,9 +48,16 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
             Duration timeout, int contextTokens, int outputTokens, Clock clock,
             StageOneIntelligenceEvidenceCollector intelligence, StageOneGoldenCopyFactory goldenCopies,
             StageOneActivityStore store) {
-        this.json = Objects.requireNonNull(json); this.http = Objects.requireNonNull(http);
-        this.endpoint = Objects.requireNonNull(endpoint); this.model = required(model, "Model");
-        this.timeout = Objects.requireNonNull(timeout); this.contextTokens = contextTokens;
+        this(json, new OllamaStructuredChatCompletionTransport(json, http, endpoint, timeout, contextTokens),
+                model, outputTokens, clock, intelligence, goldenCopies, store);
+    }
+
+    public OllamaMarketScreenAnalysisAdapter(ObjectMapper json, StructuredChatCompletionTransport transport,
+            String model, int outputTokens, Clock clock,
+            StageOneIntelligenceEvidenceCollector intelligence, StageOneGoldenCopyFactory goldenCopies,
+            StageOneActivityStore store) {
+        this.json = Objects.requireNonNull(json); this.transport = Objects.requireNonNull(transport);
+        this.model = required(model, "Model");
         this.outputTokens = outputTokens; this.clock = Objects.requireNonNull(clock);
         this.intelligence = Objects.requireNonNull(intelligence);
         this.goldenCopies = Objects.requireNonNull(goldenCopies);
@@ -91,54 +95,50 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
         result.analyses().forEach(value -> expected.put(value.assessment().symbol(), stance(value.assessment().action())));
         if (expected.isEmpty()) {
             var analysis = new PreOpenOllamaAnalysis(model, clock.instant(), false, "NO_SETUP",
-                    "The broker screen contained no candidates, so Ollama was not invoked.", List.of(),
+                    "The broker screen contained no candidates, so the AI provider was not invoked.", List.of(),
                     List.of("Run the broker screen again before requesting AI analysis."));
             return goldenCopies.freeze(result.screenType().name(), evidenceJson, analysis);
         }
-        ObjectNode request = json.createObjectNode(); request.put("model", model).put("stream", false).put("think", false);
-        ArrayNode messages = request.putArray("messages");
-        messages.addObject().put("role", "system").put("content", SYSTEM);
-        messages.addObject().put("role", "user").put("content",
-                "Evaluate all twelve intelligence modules in this frozen evidence JSON:\n" + evidenceJson);
-        request.set("format", schema()); request.putObject("options").put("temperature", 0)
-                .put("num_ctx", contextTokens).put("num_predict", outputTokens);
         try {
-            var httpRequest = HttpRequest.newBuilder(endpoint).timeout(timeout).header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(write(request))).build();
-            var response = http.send(httpRequest, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300)
-                throw new IllegalStateException("Ollama returned HTTP " + response.statusCode());
-            JsonNode content = json.readTree(required(json.readTree(response.body()).path("message").path("content").asText(null), "Ollama content"));
+            JsonNode content = json.readTree(transport.complete(model, SYSTEM,
+                    "Evaluate all twelve intelligence modules in this frozen evidence JSON:\n" + evidenceJson,
+                    schema(), outputTokens));
             var cautions = new ArrayList<String>(); content.path("cautions").forEach(value -> cautions.add(value.asText()));
-            var candidates = reconcileCandidates(content, expected, cautions);
+            var candidates = reconcileCandidates(content, expected, cautions, transport.provider());
             var analysis = new PreOpenOllamaAnalysis(model, clock.instant(), true,
                     content.path("market_tone").asText(), content.path("overview").asText(), candidates, cautions);
             if (saved != null) saved.recordAnalyses(analysis);
             return goldenCopies.freeze(result.screenType().name(), evidenceJson, analysis);
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt(); throw new IllegalStateException("Ollama analysis was interrupted", failure);
-        } catch (IOException failure) { throw new IllegalStateException("Ollama analysis is unavailable", failure); }
+        } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+            throw new IllegalStateException(transport.provider() + " returned invalid structured analysis", failure);
+        }
     }
 
     /** Keeps deterministic identity and direction authoritative without discarding useful model explanations. */
     static List<PreOpenOllamaAnalysis.CandidateInterpretation> reconcileCandidates(
             JsonNode content, Map<String, String> expected, List<String> cautions) {
+        return reconcileCandidates(content, expected, cautions, "Ollama");
+    }
+
+    private static List<PreOpenOllamaAnalysis.CandidateInterpretation> reconcileCandidates(
+            JsonNode content, Map<String, String> expected, List<String> cautions, String provider) {
+        String label = "openrouter".equalsIgnoreCase(provider) ? "OpenRouter" : provider;
         Map<String, PreOpenOllamaAnalysis.CandidateInterpretation> accepted = new LinkedHashMap<>();
         for (JsonNode value : content.path("candidates")) {
             String rawSymbol = value.path("symbol").asText();
             String symbol = normalizeSymbol(rawSymbol);
             if (!expected.containsKey(symbol)) {
-                cautions.add("Ollama returned unknown symbol " + rawSymbol + "; it was ignored.");
+                cautions.add(label + " returned unknown symbol " + rawSymbol + "; it was ignored.");
                 continue;
             }
             if (accepted.containsKey(symbol)) {
-                cautions.add("Ollama duplicated " + symbol + "; only the first explanation was retained.");
+                cautions.add(label + " duplicated " + symbol + "; only the first explanation was retained.");
                 continue;
             }
             String deterministicStance = expected.get(symbol);
             String proposedStance = value.path("stance").asText().trim().toUpperCase(Locale.ROOT);
             if (!deterministicStance.equals(proposedStance)) {
-                cautions.add("Ollama proposed " + proposedStance + " for " + symbol
+                cautions.add(label + " proposed " + proposedStance + " for " + symbol
                         + "; deterministic stance " + deterministicStance + " was retained.");
             }
             accepted.put(symbol, new PreOpenOllamaAnalysis.CandidateInterpretation(symbol,
@@ -152,9 +152,9 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
                 reconciled.add(candidate);
                 return;
             }
-            cautions.add("Ollama omitted " + symbol + "; a deterministic-only row was retained.");
+            cautions.add(label + " omitted " + symbol + "; a deterministic-only row was retained.");
             reconciled.add(new PreOpenOllamaAnalysis.CandidateInterpretation(symbol, stance,
-                    "Ollama returned no explanation for this stock; only deterministic screening evidence is available.",
+                    label + " returned no explanation for this stock; only deterministic screening evidence is available.",
                     "Review the deterministic confirmation rule before taking any action.",
                     "AI interpretation is missing; treat this row as incomplete evidence."));
         });
