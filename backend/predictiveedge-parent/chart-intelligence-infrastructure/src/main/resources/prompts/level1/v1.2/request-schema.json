@@ -1,0 +1,344 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "requestId": {
+      "type": "string"
+    },
+    "snapshotId": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "type": "string",
+      "enum": ["1.2.0"]
+    },
+    "analysisLevel": {
+      "type": "string",
+      "enum": ["LEVEL_1"]
+    },
+    "promptVersion": {
+      "type": "string",
+      "enum": ["1.2.0"]
+    },
+    "analysisConfiguration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "exchange": {
+          "type": "string",
+          "enum": ["NSE"]
+        },
+        "segment": {
+          "type": "string",
+          "enum": ["EQUITY"]
+        },
+        "tradingStyle": {
+          "type": "string",
+          "enum": ["INTRADAY"]
+        },
+        "analysisDate": {
+          "type": "string"
+        },
+        "analysisCutoffTime": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": "string",
+          "enum": ["Asia/Kolkata"]
+        },
+        "marketSession": {
+          "type": "string",
+          "enum": ["PRE_OPEN", "REGULAR", "CLOSED"]
+        },
+        "universe": {
+          "type": "string",
+          "enum": ["NSE_EQUITY"]
+        },
+        "allowedDirections": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["LONG", "SHORT"]
+          }
+        },
+        "inputSource": {
+          "type": "string",
+          "enum": ["FILE", "REALTIME"]
+        },
+        "selectedScreeners": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "externalDataRetrievalAllowed": {
+          "const": false
+        }
+      },
+      "required": ["exchange", "segment", "tradingStyle", "analysisDate", "analysisCutoffTime", "timezone", "marketSession", "universe", "allowedDirections", "inputSource", "selectedScreeners", "externalDataRetrievalAllowed"]
+    },
+    "strategyConfiguration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabledStrategies": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "strategyId": {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9_]*$"
+              },
+              "priority": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "instructions": {
+                "type": "string",
+                "pattern": "\\S"
+              }
+            },
+            "required": ["strategyId", "priority", "instructions"]
+          }
+        },
+        "preferMultipleIndependentConfirmations": {
+          "type": "boolean"
+        },
+        "rejectMateriallyConflictingSignals": {
+          "type": "boolean"
+        }
+      },
+      "required": ["enabledStrategies", "preferMultipleIndependentConfirmations", "rejectMateriallyConflictingSignals"]
+    },
+    "riskConfiguration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "totalCapital": {
+          "type": ["number", "null"]
+        },
+        "riskPerTradePercent": {
+          "type": "number"
+        },
+        "minimumRewardRiskRatio": {
+          "type": "number"
+        },
+        "maximumRiskPerTrade": {
+          "type": ["number", "null"]
+        },
+        "minimumSetupScore": {
+          "type": "number"
+        },
+        "includeTradingCosts": {
+          "type": "boolean"
+        },
+        "estimatedRoundTripCostBps": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "allowExtendedEntry": {
+          "type": "boolean"
+        },
+        "allowNoTrade": {
+          "type": "boolean"
+        }
+      },
+      "required": ["totalCapital", "riskPerTradePercent", "minimumRewardRiskRatio", "maximumRiskPerTrade", "minimumSetupScore", "includeTradingCosts", "estimatedRoundTripCostBps", "allowExtendedEntry", "allowNoTrade"]
+    },
+    "selectionConfiguration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maximumRecommendationsPerCategory": {
+          "type": "integer"
+        },
+        "maximumConsolidatedRecommendations": {
+          "type": "integer"
+        },
+        "allowFewerRecommendations": {
+          "type": "boolean"
+        }
+      },
+      "required": ["maximumRecommendationsPerCategory", "maximumConsolidatedRecommendations", "allowFewerRecommendations"]
+    },
+    "scoringConfiguration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "technicalStructure": {
+          "type": "number"
+        },
+        "strategyConfirmation": {
+          "type": "number"
+        },
+        "rewardRiskQuality": {
+          "type": "number"
+        },
+        "volumeAndLiquidity": {
+          "type": "number"
+        },
+        "marketAndSectorAlignment": {
+          "type": "number"
+        },
+        "newsAndCatalysts": {
+          "type": "number"
+        },
+        "dataQuality": {
+          "type": "number"
+        }
+      },
+      "required": ["technicalStructure", "strategyConfirmation", "rewardRiskQuality", "volumeAndLiquidity", "marketAndSectorAlignment", "newsAndCatalysts", "dataQuality"]
+    },
+    "stockCandidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "symbol": {
+            "type": "string"
+          },
+          "exchange": {
+            "type": "string",
+            "enum": ["NSE"]
+          },
+          "requiredStance": {
+            "type": "string"
+          },
+          "qualifiedScreenerCategories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sharedEvidenceRefs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "chartPatterns": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "corporateActions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "fundamentalAnalysis": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "historicalAndPredictive": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "institutionalFlows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "macroAndEconomic": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "marketData": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "marketDepth": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "newsAndSentiment": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "technicalAnalysis": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              },
+              "preOpen": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/evidence"
+                }
+              }
+            },
+            "required": ["chartPatterns", "corporateActions", "fundamentalAnalysis", "historicalAndPredictive", "institutionalFlows", "macroAndEconomic", "marketData", "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen"]
+          }
+        },
+        "required": ["symbol", "exchange", "requiredStance", "qualifiedScreenerCategories", "sharedEvidenceRefs", "evidence"]
+      }
+    },
+    "sharedEvidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidence"
+      }
+    }
+  },
+  "required": ["requestId", "snapshotId", "schemaVersion", "analysisLevel", "promptVersion", "analysisConfiguration", "strategyConfiguration", "riskConfiguration", "selectionConfiguration", "scoringConfiguration", "stockCandidates", "sharedEvidence"],
+  "$defs": {
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "evidenceId": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "evidenceType": {
+          "type": "string",
+          "enum": ["chartPatterns", "corporateActions", "fundamentalAnalysis", "historicalAndPredictive", "institutionalFlows", "macroAndEconomic", "marketData", "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen"]
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["STOCK", "MARKET", "SECTOR"]
+        },
+        "symbol": {
+          "type": ["string", "null"]
+        },
+        "observedAt": {
+          "type": ["string", "null"]
+        },
+        "retrievedAt": {
+          "type": "string"
+        },
+        "payload": {},
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": ["evidenceId", "provider", "evidenceType", "scope", "symbol", "observedAt", "retrievedAt", "payload", "detail"]
+    }
+  }
+}

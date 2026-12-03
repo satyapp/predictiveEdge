@@ -90,7 +90,7 @@ public final class MarketScreenHistoricalAnalysisService {
         });
         return new Result("PRELIMINARY_NOT_FINAL", dataCopy.screenType(), clock.instant(),
                 parsed.observations().size(), parsed.rejectedRows(), ranking, List.copyOf(analyses),
-                List.copyOf(failures));
+                List.copyOf(failures), command.tradingDate(), command.analysisCutoff());
     }
 
     private List<Candle> fetchHistory(BrokerContext context, Instrument instrument, String providerInstrumentId,
@@ -142,7 +142,15 @@ public final class MarketScreenHistoricalAnalysisService {
 
     public record Result(String authority, MarketScreenType screenType, Instant analyzedAt, int parsedRows,
             List<MarketScreenCsvParser.RowRejection> rejectedRows, MarketScreenCandidateRanker.RankedScreen ranking,
-            List<InstrumentAnalysis> analyses, List<InstrumentFailure> failures) { }
+            List<InstrumentAnalysis> analyses, List<InstrumentFailure> failures,
+            @JsonIgnore LocalDate tradingDate, @JsonIgnore Instant analysisCutoff) {
+        public Result(String authority, MarketScreenType screenType, Instant analyzedAt, int parsedRows,
+                List<MarketScreenCsvParser.RowRejection> rejectedRows, MarketScreenCandidateRanker.RankedScreen ranking,
+                List<InstrumentAnalysis> analyses, List<InstrumentFailure> failures) {
+            this(authority, screenType, analyzedAt, parsedRows, rejectedRows, ranking, analyses, failures,
+                    analyzedAt.atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalDate(), analyzedAt);
+        }
+    }
     /**
      * {@code candles} is the history this analysis loaded for the instrument. The evidence collector reuses it, so
      * no second history call is made. It is left out of the API response, which would otherwise carry every candle.

@@ -98,6 +98,8 @@ final class IntradaySessionSummary {
         var previous = prior.isEmpty() ? null : prior.lastEntry().getValue();
         putDecimal(daily, "previous_close", previous == null ? null
                 : price(previous.get(previous.size() - 1).close()));
+        putDecimal(daily, "previous_high", previous == null ? null : highOf(previous));
+        putDecimal(daily, "previous_low", previous == null ? null : lowOf(previous));
         putDecimal(daily, "intraday_high", highOf(today));
         putDecimal(daily, "intraday_low", lowOf(today));
         putDecimal(daily, "window_high", highOf(completed));

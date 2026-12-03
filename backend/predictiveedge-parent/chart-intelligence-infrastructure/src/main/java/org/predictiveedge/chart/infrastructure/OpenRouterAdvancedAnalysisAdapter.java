@@ -50,6 +50,9 @@ public final class OpenRouterAdvancedAnalysisAdapter implements AdvancedAnalysis
             input.put("frozen_at", stageOne.frozenAt().toString());
             input.set("intelligence_evidence", json.readTree(stageOne.evidenceJson()));
             input.set("stage_one_analysis", json.valueToTree(stageOne.stageOneAnalysis()));
+            if (stageOne.goldenCopy().levelOneResultJson() != null) {
+                input.set("level_one_result", json.readTree(stageOne.goldenCopy().levelOneResultJson()));
+            }
             JsonNode output = json.readTree(transport.complete(model, SYSTEM,
                     "Review this immutable Stage-1 hand-off:\n" + json.writeValueAsString(input),
                     schema(), maximumOutputTokens));

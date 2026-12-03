@@ -142,6 +142,8 @@ predictiveedge:
     provider: ${PE_AI_PROVIDER:ollama}
     level-one:
       provider: ${PE_AI_LEVEL1_PROVIDER:${PE_AI_PROVIDER:ollama}}
+      system-prompt: ${PE_AI_LEVEL1_SYSTEM_PROMPT:}
+      enabled-strategies: ${PE_AI_LEVEL1_ENABLED_STRATEGIES:}
     level-two:
       provider: ${PE_AI_LEVEL2_PROVIDER:none}
     ollama:
@@ -162,6 +164,7 @@ predictiveedge:
       level-two-model: ${PE_OPENROUTER_LEVEL2_MODEL:openai/gpt-6.2-sol}
       timeout-seconds: ${PE_OPENROUTER_TIMEOUT_SECONDS:180}
       level-one-maximum-output-tokens: ${PE_OPENROUTER_LEVEL1_MAXIMUM_OUTPUT_TOKENS:2048}
+      level-one-context-window-tokens: ${PE_OPENROUTER_LEVEL1_CONTEXT_WINDOW_TOKENS:65536}
       level-two-maximum-output-tokens: ${PE_OPENROUTER_LEVEL2_MAXIMUM_OUTPUT_TOKENS:4096}
       application-url: ${PE_OPENROUTER_APPLICATION_URL:}
       application-name: ${PE_OPENROUTER_APPLICATION_NAME:PredictiveEdge}

@@ -11,7 +11,14 @@ public record StageOneGoldenCopy(
         String sourceFingerprint,
         String intelligenceEvidenceJson,
         PreOpenOllamaAnalysis stageOneAnalysis,
-        String stageTwoStatus) {
+        String stageTwoStatus,
+        String levelOneResultJson) {
+
+    public StageOneGoldenCopy(String schemaVersion, String category, Instant frozenAt, String sourceFingerprint,
+            String intelligenceEvidenceJson, PreOpenOllamaAnalysis stageOneAnalysis, String stageTwoStatus) {
+        this(schemaVersion, category, frozenAt, sourceFingerprint, intelligenceEvidenceJson, stageOneAnalysis,
+                stageTwoStatus, null);
+    }
 
     public StageOneGoldenCopy {
         schemaVersion = required(schemaVersion, "Schema version");

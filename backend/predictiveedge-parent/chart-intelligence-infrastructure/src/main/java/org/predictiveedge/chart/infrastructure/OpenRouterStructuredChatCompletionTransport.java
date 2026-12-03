@@ -38,6 +38,12 @@ final class OpenRouterStructuredChatCompletionTransport implements StructuredCha
     @Override
     public String complete(String model, String systemPrompt, String userPrompt,
             ObjectNode schema, int maximumOutputTokens) {
+        return completeWithUsage(model, systemPrompt, userPrompt, schema, maximumOutputTokens).content();
+    }
+
+    @Override
+    public Completion completeWithUsage(String model, String systemPrompt, String userPrompt,
+            ObjectNode schema, int maximumOutputTokens) {
         ObjectNode request = json.createObjectNode();
         request.put("model", required(model, "OpenRouter model"));
         request.put("stream", false).put("temperature", 0).put("max_tokens", maximumOutputTokens);
@@ -60,13 +66,17 @@ final class OpenRouterStructuredChatCompletionTransport implements StructuredCha
                     HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300)
                 throw new IllegalStateException("OpenRouter returned HTTP " + response.statusCode());
-            JsonNode message = json.readTree(response.body()).path("choices").path(0).path("message");
+            JsonNode body = json.readTree(response.body());
+            JsonNode choice = body.path("choices").path(0);
+            if (!choice.path("finish_reason").isMissingNode() && !"stop".equals(choice.path("finish_reason").asText()))
+                throw new IllegalStateException("OpenRouter did not complete the structured response");
+            JsonNode message = choice.path("message");
             if (!message.path("refusal").isMissingNode() && !message.path("refusal").isNull())
                 throw new IllegalStateException("OpenRouter model refused the analysis request");
             String content = message.path("content").asText(null);
             if (content == null || content.isBlank())
                 throw new IllegalStateException("OpenRouter returned no structured content");
-            return content;
+            return new Completion(content, body.get("usage"));
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("OpenRouter analysis was interrupted", failure);
