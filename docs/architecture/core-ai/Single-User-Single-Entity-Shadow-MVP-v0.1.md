@@ -190,8 +190,16 @@ authenticated caller can append the three assessments through
 `POST /api/decision/v1/safety-assessments`. This endpoint is advisory-only and
 contains no order operation.
 
-The next bounded task is to bind this producer to the single-scope shadow intent
-lifecycle, then implement Scanner and Strategy contributors. Learning, Data
+`ShadowDecisionService.evaluate(intent, proposal)` binds the producer to the shadow
+intent lifecycle. The proposal must be a direction the trader intent permits. The
+three safety facts are then produced for that proposal at the evaluation cutoff. If
+any is not READY and PASS, the case is recorded as `BLOCKED_INPUT` with
+`SAFETY_EXECUTION_NOT_PASSED`, `SAFETY_RISK_NOT_PASSED` or
+`SAFETY_PORTFOLIO_NOT_PASSED`, and the AI is not called. The bundle still comes from
+the latest captured evidence batch. Facts produced here reach that bundle only after
+a batch is captured after them, and the batch capture is not yet scheduled.
+
+The next bounded task is to implement Scanner and Strategy contributors. Learning, Data
 Quality, Regime/Drift, Validation and Calibration follow the same contributor and
 exact-payload contracts. Only after a complete twelve-resource batch can be
 produced and replayed should the shadow scheduler invoke either structured AI
