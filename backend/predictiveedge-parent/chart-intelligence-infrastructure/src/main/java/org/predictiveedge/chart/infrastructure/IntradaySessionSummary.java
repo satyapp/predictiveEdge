@@ -113,6 +113,16 @@ final class IntradaySessionSummary {
         return root;
     }
 
+    /** Market-data view: today's completed bars, session VWAP and levels, opening range and volume. */
+    static ObjectNode sessionView(ObjectNode summary) {
+        ObjectNode view = summary.objectNode();
+        for (String field : List.of("session_date", "bar_interval", "bar_format", "completed_bars", "bars", "vwap",
+                "session_high", "session_low", "opening_range", "volume")) {
+            if (summary.has(field)) view.set(field, summary.get(field).deepCopy());
+        }
+        return view;
+    }
+
     private static LocalDate date(Candle candle) {
         return ZonedDateTime.ofInstant(candle.timestamp(), MARKET_ZONE).toLocalDate();
     }
