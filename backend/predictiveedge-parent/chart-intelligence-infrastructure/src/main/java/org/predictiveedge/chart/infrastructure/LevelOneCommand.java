@@ -37,6 +37,12 @@ final class LevelOneCommand {
     private static final int REQUEST_OVERHEAD = 256;
     private static final Set<String> UNKNOWN_STATUSES = Set.of("MISSING", "STALE", "INVALID", "NOT_APPLICABLE");
     private static final Set<String> CRITICAL = Set.of("marketData", "historicalAndPredictive", "technicalAnalysis");
+    /**
+     * Domains withheld from the AI for now because they do not help intraday analysis. Their assessments are still
+     * required in every response and must be MISSING, STALE, INVALID or NOT_APPLICABLE with signal UNKNOWN.
+     */
+    private static final Set<EvidenceDomain> WITHHELD_FROM_AI = Set.of(
+            EvidenceDomain.MACRO_AND_ECONOMIC, EvidenceDomain.CORPORATE_ACTIONS);
     private static final Set<String> CREDENTIAL_FIELDS = Set.of("apikey", "accesstoken", "refreshtoken",
             "authorization", "clientsecret", "password", "sessiontoken", "cookie", "setcookie");
     private static final Map<EvidenceDomain, String> KEYS = Map.ofEntries(
@@ -272,7 +278,7 @@ final class LevelOneCommand {
         for (var domain : EvidenceDomain.values()) {
             String key = KEYS.get(domain);
             var bucket = evidence.putArray(key);
-            if (stock == null) continue;
+            if (stock == null || WITHHELD_FROM_AI.contains(domain)) continue;
             for (JsonNode row : stock.path("evidence_by_domain").path(domain.name())) {
                 if (!"SUCCESS".equals(row.path("status").asText()) || row.path("payload").isNull()
                         || row.path("payload").isMissingNode()) continue;
