@@ -76,9 +76,10 @@ final class LevelOneCommand {
     LevelOneCommand(ObjectMapper json, String systemPromptOverride, String enabledStrategiesOverride) {
         this.json = json;
         template = resource("level1-command.json");
-        systemPrompt = systemPromptOverride == null || systemPromptOverride.isBlank()
-                ? template.path("systemPrompt").asText() : systemPromptOverride;
-        if (systemPrompt.isBlank()) throw new IllegalStateException("Level 1 system prompt is empty");
+        if (systemPromptOverride == null || systemPromptOverride.isBlank())
+            throw new IllegalStateException("Level 1 system prompt is not configured. Set PE_AI_LEVEL1_SYSTEM_PROMPT"
+                    + " (predictiveedge.ai.level-one.system-prompt).");
+        systemPrompt = systemPromptOverride;
         promptFingerprint = StageOneGoldenCopyFactory.sha256(systemPrompt);
         responseSchema = resource("response-schema.json");
         newsEnricher = new NewsAndSentimentEnricher(json);

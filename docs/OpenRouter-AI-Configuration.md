@@ -21,8 +21,8 @@ provider.
 
 ### Level 1 system prompt override
 
-Set `PE_AI_LEVEL1_SYSTEM_PROMPT` at application startup to replace the bundled Level 1 system prompt for
-OpenRouter or Ollama. For a multiline value, use a single-quoted block in the local Compose `.env` file or a
+Set `PE_AI_LEVEL1_SYSTEM_PROMPT` at application startup. It is the only source of the Level 1 system prompt for
+OpenRouter or Ollama, and the backend does not start without it. For a multiline value, use a single-quoted block in the local Compose `.env` file or a
 PowerShell here-string before starting the backend directly:
 
 ```powershell
@@ -32,8 +32,7 @@ Use only supplied evidence and return JSON conforming to the response schema.
 '@
 ```
 
-Use the full bundled prompt as the starting point for POC edits. Unset the override or leave it blank to restore
-the bundled text. The backend continues to apply the versioned schemas and risk checks. Saved runs include
+Keep the prompt in your environment or secret store, not in the repository. The backend continues to apply the versioned schemas and risk checks. Saved runs include
 a prompt fingerprint so POC results can be matched to the exact prompt used.
 
 ### Level 1 strategy override
