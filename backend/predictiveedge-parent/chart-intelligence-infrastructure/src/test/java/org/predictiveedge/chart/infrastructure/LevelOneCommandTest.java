@@ -87,14 +87,16 @@ class LevelOneCommandTest {
     }
 
     @Test
-    void sendsOnlyBrokerMarketDataAndNeverOurOwnScreenerObservation() throws Exception {
+    void neverSendsOurOwnScreenerObservationOrTechnicalAssessment() throws Exception {
         var transport = new FixtureTransport(false);
         command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
                 transport, "test-model", 4096, 65536);
-        for (JsonNode item : transport.request.path("stockCandidates").path(0).path("evidence").path("marketData"))
-            assertThat(item.path("provider").asText()).isNotEqualTo("PREDICTIVEEDGE");
-        assertThat(transport.request.path("stockCandidates").path(0).path("evidence").path("technicalAnalysis")
-                .size()).isEqualTo(1);
+        var evidence = transport.request.path("stockCandidates").path(0).path("evidence");
+        for (String domain : List.of("marketData", "technicalAnalysis"))
+            for (JsonNode item : evidence.path(domain))
+                assertThat(item.path("provider").asText()).isNotEqualTo("PREDICTIVEEDGE");
+        assertThat(evidence.path("technicalAnalysis").size()).isEqualTo(1);
+        assertThat(evidence.path("technicalAnalysis").get(0).path("provider").asText()).isEqualTo("TRENDLYNE");
     }
 
     @Test
@@ -241,6 +243,9 @@ class LevelOneCommandTest {
         domains.putArray("HISTORICAL_AND_PREDICTIVE").addObject().put("source", "FYERS").put("status", "SUCCESS")
                 .put("fetched_at", cutoff.toString()).put("detail", "Session summary built from this run")
                 .putObject("payload").put("completed_bars", 30);
+        domains.putArray("TECHNICAL_ANALYSIS").addObject().put("source", "TRENDLYNE").put("status", "SUCCESS")
+                .put("fetched_at", cutoff.toString()).put("detail", "")
+                .putObject("payload").put("observedAt", cutoff.toString()).put("ema20", 598.52);
         return root;
     }
 
