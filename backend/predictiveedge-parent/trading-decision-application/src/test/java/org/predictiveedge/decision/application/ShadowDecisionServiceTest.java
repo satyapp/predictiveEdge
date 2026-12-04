@@ -28,6 +28,7 @@ import org.predictiveedge.decision.domain.RecommendationAction;
 import org.predictiveedge.decision.domain.ShadowCaseStatus;
 import org.predictiveedge.decision.domain.ShadowDecisionCase;
 import org.predictiveedge.decision.domain.ShadowScope;
+import org.predictiveedge.decision.domain.ShadowTradeProposal;
 import org.predictiveedge.decision.domain.TraderIntent;
 
 class ShadowDecisionServiceTest {
@@ -99,6 +100,92 @@ class ShadowDecisionServiceTest {
         assertThatThrownBy(() -> service.evaluate(intent(USER, EQUITY)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Final decision intelligence returned no result");
+    }
+
+    @Test
+    void aVetoedSafetyFactBlocksTheCaseBeforeAnyAiCall() {
+        AtomicBoolean aiCalled = new AtomicBoolean();
+        var store = new java.util.ArrayList<ShadowDecisionCase>();
+        ShadowDecisionService service = serviceWithSafety(readyBundle(), bundle -> {
+            aiCalled.set(true);
+            return recommendation(BigDecimal.ONE);
+        }, store::add, (scope, proposal, cutoff) -> SafetyFixtures.vetoed(USER));
+
+        ShadowDecisionCase result = service.evaluate(intent(USER, EQUITY), buyProposal());
+
+        assertThat(result.status()).isEqualTo(ShadowCaseStatus.BLOCKED_INPUT);
+        assertThat(result.policyReasons()).containsExactly("SAFETY_EXECUTION_NOT_PASSED",
+                "SAFETY_RISK_NOT_PASSED", "SAFETY_PORTFOLIO_NOT_PASSED");
+        assertThat(result.recommendation()).isNull();
+        assertThat(result.finalAction()).isEqualTo(RecommendationAction.INSUFFICIENT_EVIDENCE);
+        assertThat(aiCalled).isFalse();
+        assertThat(store).containsExactly(result);
+    }
+
+    @Test
+    void passingSafetyFactsLetTheTwoStageDecisionRun() {
+        AtomicBoolean aiCalled = new AtomicBoolean();
+        ShadowDecisionService service = serviceWithSafety(readyBundle(), bundle -> {
+            aiCalled.set(true);
+            return recommendation(BigDecimal.ONE);
+        }, decisionCase -> true, (scope, proposal, cutoff) -> SafetyFixtures.passed(USER));
+
+        ShadowDecisionCase result = service.evaluate(intent(USER, EQUITY), buyProposal());
+
+        assertThat(result.status()).isEqualTo(ShadowCaseStatus.RECORDED);
+        assertThat(aiCalled).isTrue();
+    }
+
+    @Test
+    void bundleNotReadyAndSafetyVetoBothAppearInTheReasons() {
+        ShadowDecisionService service = serviceWithSafety(
+                bundleWith(DecisionResourceType.DATA_QUALITY, AssessmentReadiness.STALE),
+                bundle -> recommendation(BigDecimal.ONE), decisionCase -> true,
+                (scope, proposal, cutoff) -> SafetyFixtures.vetoed(USER));
+
+        ShadowDecisionCase result = service.evaluate(intent(USER, EQUITY), buyProposal());
+
+        assertThat(result.policyReasons()).startsWith("INPUT_BUNDLE_NOT_READY");
+        assertThat(result.policyReasons()).contains("SAFETY_RISK_NOT_PASSED");
+    }
+
+    @Test
+    void rejectsAProposalDirectionTheIntentDoesNotPermit() {
+        ShadowDecisionService service = serviceWithSafety(readyBundle(), bundle -> recommendation(BigDecimal.ONE),
+                decisionCase -> true, (scope, proposal, cutoff) -> SafetyFixtures.passed(USER));
+
+        assertThatThrownBy(() -> service.evaluate(intent(USER, EQUITY),
+                new ShadowTradeProposal(RecommendationAction.SELL, 150, BigDecimal.valueOf(101))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("not permitted by the trader intent");
+    }
+
+    @Test
+    void aProposalWithoutAConfiguredSafetyAssessorFailsClosed() {
+        ShadowDecisionService service = service(readyBundle(), bundle -> recommendation(BigDecimal.ONE),
+                decisionCase -> true);
+
+        assertThatThrownBy(() -> service.evaluate(intent(USER, EQUITY), buyProposal()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("requires a configured safety assessor");
+    }
+
+    @Test
+    void safetyBlockingReasonsAreEmptyOnlyWhenEveryFactPasses() {
+        assertThat(ShadowDecisionService.safetyBlockingReasons(SafetyFixtures.passed(USER))).isEmpty();
+        assertThat(ShadowDecisionService.safetyBlockingReasons(SafetyFixtures.vetoed(USER))).hasSize(3);
+    }
+
+    private static ShadowTradeProposal buyProposal() {
+        return new ShadowTradeProposal(RecommendationAction.BUY, 150, BigDecimal.valueOf(100));
+    }
+
+    private static ShadowDecisionService serviceWithSafety(AITradingDecisionInputBundle bundle,
+            AiRecommendationGateway gateway, ShadowDecisionCaseStore store, ShadowSafetyAssessor assessor) {
+        return new ShadowDecisionService(SCOPE, (scope, intent, cutoff) -> bundle, gateway,
+                new GovernedFinalDecisionIntelligence(
+                        new ShadowRecommendationValidator(BigDecimal.valueOf(.55)), "ollama"), store,
+                Clock.fixed(NOW, ZoneOffset.UTC), () -> "case-1", assessor);
     }
 
     private static ShadowDecisionService service(AITradingDecisionInputBundle bundle,

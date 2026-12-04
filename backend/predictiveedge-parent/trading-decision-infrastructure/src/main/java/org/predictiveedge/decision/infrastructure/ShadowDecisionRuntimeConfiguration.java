@@ -12,9 +12,14 @@ import org.predictiveedge.decision.application.ShadowDecisionService;
 import org.predictiveedge.decision.application.ShadowOutcomeService;
 import org.predictiveedge.decision.application.ShadowOutcomeStore;
 import org.predictiveedge.decision.application.ShadowRecommendationValidator;
+import org.predictiveedge.decision.application.ProposalSafetyAssessor;
+import org.predictiveedge.decision.application.SafetySnapshotProducer;
+import org.predictiveedge.decision.application.ShadowSafetyAssessor;
+import org.predictiveedge.broker.domain.Instrument;
 import org.predictiveedge.decision.domain.InstrumentRef;
 import org.predictiveedge.decision.domain.RecommendationOutcomeResolver;
 import org.predictiveedge.decision.domain.ShadowScope;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -51,9 +56,21 @@ public class ShadowDecisionRuntimeConfiguration {
     @Bean
     ShadowDecisionService shadowDecisionService(ShadowScope scope, ShadowDecisionInputQuery inputQuery,
             AiRecommendationGateway aiGateway, FinalDecisionIntelligence finalIntelligence,
-            ShadowDecisionCaseStore caseStore) {
+            ShadowDecisionCaseStore caseStore, ShadowDecisionProperties properties,
+            ObjectProvider<SafetySnapshotProducer> safety) {
         return new ShadowDecisionService(scope, inputQuery, aiGateway, finalIntelligence, caseStore,
-                Clock.systemUTC(), () -> UUID.randomUUID().toString());
+                Clock.systemUTC(), () -> UUID.randomUUID().toString(),
+                safetyAssessor(properties, safety.getIfAvailable()));
+    }
+
+    /** Null unless the safety producer and the shadow broker account and market symbol are all configured. */
+    static ShadowSafetyAssessor safetyAssessor(ShadowDecisionProperties properties, SafetySnapshotProducer producer) {
+        if (producer == null || properties.getBrokerAccountId() == null || properties.getBrokerAccountId().isBlank()
+                || properties.getMarketSymbol() == null || properties.getMarketSymbol().isBlank()) {
+            return null;
+        }
+        return new ProposalSafetyAssessor(producer, properties.getBrokerAccountId(),
+                new Instrument(properties.getVenue(), properties.getMarketSymbol()));
     }
 
     @Bean
