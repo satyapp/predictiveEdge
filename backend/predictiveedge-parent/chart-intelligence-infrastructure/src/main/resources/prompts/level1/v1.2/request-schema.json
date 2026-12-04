@@ -290,8 +290,7 @@
                   "$ref": "#/$defs/evidence"
                 }
               }
-            },
-            "required": ["chartPatterns", "corporateActions", "fundamentalAnalysis", "historicalAndPredictive", "institutionalFlows", "macroAndEconomic", "marketData", "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen"]
+            }
           }
         },
         "required": ["symbol", "exchange", "requiredStance", "qualifiedScreenerCategories", "sharedEvidenceRefs", "evidence"]
