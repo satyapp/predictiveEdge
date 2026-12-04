@@ -313,10 +313,8 @@ final class LevelOneCommand {
                 }
             }
         }
+        // Market data is supplied only from broker providers. Our own screener observation is not sent to the AI.
         if (analysis != null && !analysis.observation().observedAt().isAfter(cutoff)) {
-            ((ArrayNode) evidence.get("marketData")).add(evidence("PREDICTIVEEDGE", "marketData", symbol,
-                    analysis.observation().observedAt(), cutoff, json.valueToTree(analysis.observation()),
-                    "Deterministic screener observation").put("evidenceId", "E" + nextId[0]++));
             ((ArrayNode) evidence.get("technicalAnalysis")).add(evidence("PREDICTIVEEDGE", "technicalAnalysis",
                     symbol, cutoff, cutoff, json.valueToTree(analysis.assessment()),
                     "Deterministic technical assessment as of the cutoff").put("evidenceId", "E" + nextId[0]++));
