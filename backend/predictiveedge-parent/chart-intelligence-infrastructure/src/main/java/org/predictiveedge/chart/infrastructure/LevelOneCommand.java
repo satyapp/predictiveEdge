@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.networknt.schema.Schema;
 import com.networknt.schema.SchemaRegistry;
@@ -470,6 +471,8 @@ final class LevelOneCommand {
         String symbol = input.path("symbol").asText();
         var allowedRefs = new HashMap<String, Set<String>>();
         var sharedIds = new HashSet<String>();
+        var coverage = item.path("evidenceAssessment").isObject()
+                ? (ObjectNode) item.path("evidenceAssessment") : ((ObjectNode) item).putObject("evidenceAssessment");
         input.path("sharedEvidenceRefs").forEach(ref -> sharedIds.add(ref.asText()));
         for (String key : KEYS.values()) {
             var ids = new HashSet<String>();
@@ -479,12 +482,16 @@ final class LevelOneCommand {
                 if (sharedIds.contains(id) && key.equals(evidence.path("evidenceType").asText())) ids.add(id);
             }
             allowedRefs.put(key, ids);
+            if (ids.isEmpty()) {
+                // Not supplied in the request: the system records it, so the model's entry is replaced here.
+                coverage.set(key, notSuppliedCoverage());
+                continue;
+            }
             var assessment = item.path("evidenceAssessment").path(key);
             var refs = assessment.path("evidenceRefs");
             validateRefs(refs, ids, symbol, "evidenceAssessment." + key);
             String status = assessment.path("status").asText();
-            if ((ids.isEmpty() && !UNKNOWN_STATUSES.contains(status))
-                    || ("ANALYZED".equals(status) && refs.isEmpty())
+            if (status.isEmpty() || ("ANALYZED".equals(status) && refs.isEmpty())
                     || (UNKNOWN_STATUSES.contains(status) && !"UNKNOWN".equals(assessment.path("signal").asText())))
                 throw new IllegalStateException("Level 1 returned inconsistent evidence coverage");
         }
@@ -646,6 +653,14 @@ final class LevelOneCommand {
         result.set("diagnosticFailure", json.valueToTree(new Failure(stage, code, reason)));
         if (stage == FailureStage.REQUEST) ((ObjectNode) result.get("recommendation")).put("action", "UNAVAILABLE");
         return result;
+    }
+
+    private static ObjectNode notSuppliedCoverage() {
+        var row = JsonNodeFactory.instance.objectNode();
+        row.put("status", "MISSING").put("signal", "UNKNOWN").put("impact", "UNKNOWN")
+                .put("summary", "No evidence of this type was supplied.");
+        row.putArray("evidenceRefs");
+        return row;
     }
 
     private ObjectNode insufficient(JsonNode input, String reason) {

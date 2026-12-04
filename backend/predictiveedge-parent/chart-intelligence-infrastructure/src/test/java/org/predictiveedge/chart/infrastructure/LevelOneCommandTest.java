@@ -89,7 +89,7 @@ class LevelOneCommandTest {
     @Test
     void sendsOnlyEvidenceTypesThatHaveRowsAndNoEmptyArrays() throws Exception {
         var transport = new FixtureTransport(false);
-        command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
                 transport, "test-model", 4096, 65536);
 
         var evidence = transport.request.path("stockCandidates").path(0).path("evidence");
@@ -100,6 +100,10 @@ class LevelOneCommandTest {
         assertThat(evidence.has("macroAndEconomic")).isFalse();
         assertThat(evidence.has("corporateActions")).isFalse();
         assertThat(evidence.has("marketDepth")).isFalse();
+        // Types that were not supplied are recorded by the system as MISSING, not reported by the model.
+        var coverage = result.analysis().path("stockAnalyses").path(0).path("evidenceAssessment");
+        assertThat(coverage.path("macroAndEconomic").path("status").asText()).isEqualTo("MISSING");
+        assertThat(coverage.path("macroAndEconomic").path("signal").asText()).isEqualTo("UNKNOWN");
     }
 
     @Test
