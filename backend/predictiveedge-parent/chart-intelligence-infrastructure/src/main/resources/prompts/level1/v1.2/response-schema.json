@@ -233,7 +233,7 @@
                 "$ref": "#/$defs/assessment"
               }
             },
-            "required": ["chartPatterns", "corporateActions", "fundamentalAnalysis", "historicalAndPredictive", "institutionalFlows", "macroAndEconomic", "marketData", "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen"]
+            "required": []
           },
           "level2ReviewItems": {
             "type": "array",
