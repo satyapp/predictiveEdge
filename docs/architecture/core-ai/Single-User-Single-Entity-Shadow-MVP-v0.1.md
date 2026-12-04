@@ -82,6 +82,38 @@ PE_SHADOW_MINIMUM_DIRECTIONAL_PROBABILITY=0.55
 Supplying these values does not enable broker execution. The shadow service has
 no broker-write port.
 
+## Evidence batch capture
+
+`ShadowEvidenceBatchScheduler` captures one causal batch per interval through
+`ShadowEvidenceBatchService`. It never calls an AI provider. Capture is off by
+default and needs the shadow runtime, including an AI gateway bean:
+
+```text
+PE_SHADOW_EVIDENCE_CAPTURE_ENABLED=true
+PE_SHADOW_EVIDENCE_CAPTURE_INTERVAL=PT5M
+PE_SHADOW_EVIDENCE_CAPTURE_INITIAL_DELAY=PT30S
+PE_SHADOW_SCANNER_VALIDITY=PT15M
+```
+
+Each batch has exactly one contributor for every mandatory type:
+
+- `SCANNER` reads the screener memberships recorded for the configured NSE symbol
+  on the IST trading date, using only searches known at the cutoff. Each row is
+  joined back to its search, so rank and search time come from the stored result.
+  Liquidity and eligibility are not yet sourced and are not claimed.
+- `STRATEGY` publishes the strategies approved under
+  `predictiveedge.shadow-decision.strategies`. Each approval needs a strategy id,
+  version, validation reference and expiry. Compatibility comes from the latest
+  ready chart: a regime that does not permit setup is vetoed. With no unexpired
+  approval, or no ready chart, the resource is unavailable and vetoed.
+- `LEARNING`, `DATA_QUALITY`, `REGIME_DRIFT`, `VALIDATION` and `CALIBRATION`
+  still have no producers. Each is an explicit unavailable contributor, so every
+  batch is complete by type and blocked from the AI call until those producers
+  exist.
+
+The evidence manifest is built over the resolved resources. It is ready only when
+every resource is ready, and every resource must be causal at the cutoff.
+
 ## Intentionally not implemented in this slice
 
 - automated broker execution;
@@ -191,7 +223,8 @@ authenticated caller can append the three assessments through
 contains no order operation.
 
 The next bounded task is to bind this producer to the single-scope shadow intent
-lifecycle, then implement Scanner and Strategy contributors. Learning, Data
+lifecycle, then implement the Learning, Data Quality, Regime/Drift, Validation and
+Calibration contributors, and add liquidity and eligibility to Scanner. Learning, Data
 Quality, Regime/Drift, Validation and Calibration follow the same contributor and
 exact-payload contracts. Only after a complete twelve-resource batch can be
 produced and replayed should the shadow scheduler invoke either structured AI

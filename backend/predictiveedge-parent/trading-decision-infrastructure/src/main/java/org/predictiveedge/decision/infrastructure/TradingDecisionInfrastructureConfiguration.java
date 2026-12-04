@@ -15,6 +15,9 @@ import org.predictiveedge.marketintelligence.application.MarketDepthQueryPort;
 import org.predictiveedge.chart.application.ChartSnapshotQueryPort;
 import org.predictiveedge.decision.application.AiEvidencePayloadQuery;
 import org.predictiveedge.decision.application.AiRecommendationGateway;
+import org.predictiveedge.decision.application.EvidenceManifestQuery;
+import org.predictiveedge.decision.application.ScannerCandidatePort;
+import org.predictiveedge.decision.domain.DecisionResourceType;
 import org.predictiveedge.marketintelligence.application.MarketContextQueryPort;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -103,6 +106,50 @@ public class TradingDecisionInfrastructureConfiguration {
     RiskDecisionResourceQuery riskDecisionResourceQuery(
             JdbcDecisionSafetySnapshotStore snapshots, ExactAiPayloadPublisher payloads) {
         return new RiskDecisionResourceQuery(snapshots, payloads);
+    }
+
+    @Bean
+    ScannerCandidatePort scannerCandidatePort(JdbcTemplate jdbc) {
+        return new JdbcScannerCandidateStore(jdbc);
+    }
+
+    @Bean
+    ScannerDecisionResourceQuery scannerDecisionResourceQuery(
+            ScannerCandidatePort candidates, ExactAiPayloadPublisher payloads,
+            @Value("${predictiveedge.shadow-decision.scanner-validity:PT15M}") Duration validity) {
+        return new ScannerDecisionResourceQuery(candidates, payloads, validity);
+    }
+
+    @Bean
+    EvidenceManifestQuery shadowEvidenceManifestQuery() {
+        return new ShadowEvidenceManifestQuery();
+    }
+
+    // Producers for these mandatory resources are not built yet. Explicit unavailable contributors keep every
+    // batch complete by type while blocking the AI call, as the shadow MVP specifies.
+    @Bean
+    UnavailableDecisionResourceQuery learningUnavailableDecisionResourceQuery() {
+        return new UnavailableDecisionResourceQuery(DecisionResourceType.LEARNING);
+    }
+
+    @Bean
+    UnavailableDecisionResourceQuery dataQualityUnavailableDecisionResourceQuery() {
+        return new UnavailableDecisionResourceQuery(DecisionResourceType.DATA_QUALITY);
+    }
+
+    @Bean
+    UnavailableDecisionResourceQuery regimeDriftUnavailableDecisionResourceQuery() {
+        return new UnavailableDecisionResourceQuery(DecisionResourceType.REGIME_DRIFT);
+    }
+
+    @Bean
+    UnavailableDecisionResourceQuery validationUnavailableDecisionResourceQuery() {
+        return new UnavailableDecisionResourceQuery(DecisionResourceType.VALIDATION);
+    }
+
+    @Bean
+    UnavailableDecisionResourceQuery calibrationUnavailableDecisionResourceQuery() {
+        return new UnavailableDecisionResourceQuery(DecisionResourceType.CALIBRATION);
     }
 
     @Bean

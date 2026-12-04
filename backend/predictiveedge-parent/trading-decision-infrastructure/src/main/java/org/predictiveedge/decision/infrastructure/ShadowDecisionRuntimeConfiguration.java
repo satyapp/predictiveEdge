@@ -1,9 +1,16 @@
 package org.predictiveedge.decision.infrastructure;
 
 import java.time.Clock;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import org.predictiveedge.chart.application.ChartSnapshotQueryPort;
 import org.predictiveedge.decision.application.AiRecommendationGateway;
+import org.predictiveedge.decision.application.DecisionResourceQuery;
+import org.predictiveedge.decision.application.EvidenceManifestQuery;
+import org.predictiveedge.decision.application.ExecutionContextQuery;
+import org.predictiveedge.decision.application.ShadowEvidenceBatchService;
+import org.predictiveedge.decision.application.ShadowEvidenceBatchStore;
 import org.predictiveedge.decision.application.FinalDecisionIntelligence;
 import org.predictiveedge.decision.application.GovernedFinalDecisionIntelligence;
 import org.predictiveedge.decision.application.ShadowDecisionCaseStore;
@@ -59,6 +66,31 @@ public class ShadowDecisionRuntimeConfiguration {
     @Bean
     ShadowOutcomeService shadowOutcomeService(ShadowOutcomeStore outcomeStore) {
         return new ShadowOutcomeService(new RecommendationOutcomeResolver(), outcomeStore);
+    }
+
+    @Bean
+    StrategyDecisionResourceQuery strategyDecisionResourceQuery(ShadowDecisionProperties properties,
+            ChartSnapshotQueryPort charts, ExactAiPayloadPublisher payloads) {
+        List<StrategyDecisionResourceQuery.StrategyApproval> approvals = properties.getStrategies().stream()
+                .map(approval -> new StrategyDecisionResourceQuery.StrategyApproval(approval.getStrategyId(),
+                        approval.getVersion(), approval.getValidationReference(), approval.getApprovedUntil()))
+                .toList();
+        return new StrategyDecisionResourceQuery(charts, approvals, payloads);
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "predictiveedge.shadow-decision.evidence-capture", name = "enabled", havingValue = "true")
+    ShadowEvidenceBatchService shadowEvidenceBatchService(ShadowScope scope, List<DecisionResourceQuery> resourceQueries,
+            EvidenceManifestQuery manifestQuery, ExecutionContextQuery executionContextQuery,
+            ShadowEvidenceBatchStore batchStore) {
+        return new ShadowEvidenceBatchService(scope, resourceQueries, manifestQuery, executionContextQuery, batchStore,
+                Clock.systemUTC(), () -> UUID.randomUUID().toString());
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "predictiveedge.shadow-decision.evidence-capture", name = "enabled", havingValue = "true")
+    ShadowEvidenceBatchScheduler shadowEvidenceBatchScheduler(ShadowEvidenceBatchService captures) {
+        return new ShadowEvidenceBatchScheduler(captures, Clock.systemUTC());
     }
 
     private static String required(String value, String name) {
