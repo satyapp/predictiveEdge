@@ -182,11 +182,15 @@ class StageOneIntelligenceEvidenceCollectorTest {
             JsonNode rows = result.at("/stocks/0/evidence_by_domain/" + domain);
             assertThat(rows.get(0).path("source").asText()).isEqualTo("FYERS");
             assertThat(rows.get(0).path("status").asText()).isEqualTo("SUCCESS");
-            assertThat(rows.get(0).at("/payload/completed_bars").asInt()).isEqualTo(1);
-            assertThat(rows.get(0).at("/payload/bars")).hasSize(1);
             assertThat(rows.findValuesAsText("status")).first().isEqualTo("SUCCESS");
             assertThat(rows.findValuesAsText("status").subList(1, rows.size())).containsOnly("SKIPPED");
         }
+        JsonNode market = result.at("/stocks/0/evidence_by_domain/MARKET_DATA/0/payload");
+        assertThat(market.at("/completed_bars").asInt()).isEqualTo(1);
+        assertThat(market.at("/bars")).hasSize(1);
+        JsonNode historical = result.at("/stocks/0/evidence_by_domain/HISTORICAL_AND_PREDICTIVE/0/payload");
+        assertThat(historical.has("bars")).isFalse();
+        assertThat(historical.has("daily_context")).isTrue();
         assertThat(result.at("/stocks/1/evidence_by_domain/MARKET_DATA/0/source").asText()).isEqualTo("TRENDLYNE");
     }
 

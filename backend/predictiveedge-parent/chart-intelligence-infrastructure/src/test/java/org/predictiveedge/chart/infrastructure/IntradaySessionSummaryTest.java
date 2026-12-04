@@ -46,6 +46,26 @@ class IntradaySessionSummaryTest {
     }
 
     @Test
+    void splitsTheSummaryIntoDisjointMarketDataAndHistoricalViews() {
+        var candles = new ArrayList<Candle>();
+        candles.add(bar("2026-11-25T09:15:00", "110", "90", "105", 1000));
+        candles.add(bar("2026-11-26T09:15:00", "102", "98", "100", 100));
+        candles.add(bar("2026-11-26T09:20:00", "104", "99", "103", 300));
+        var summary = IntradaySessionSummary.build(json(), candles, CUTOFF, null);
+
+        var market = IntradaySessionSummary.sessionView(summary);
+        var historical = IntradaySessionSummary.historicalView(summary);
+
+        assertThat(market.has("bars")).isTrue();
+        assertThat(market.has("vwap")).isTrue();
+        assertThat(market.has("daily_context")).isFalse();
+        assertThat(historical.has("bars")).isFalse();
+        assertThat(historical.has("vwap")).isFalse();
+        assertThat(historical.at("/daily_context/previous_close").asDouble()).isEqualTo(105.0);
+        assertThat(historical.has("trend")).isTrue();
+    }
+
+    @Test
     void reportsNoVwapWhenTheSessionHasNoCompletedBar() {
         var candles = List.of(bar("2026-11-25T09:15:00", "110", "90", "105", 1000));
 

@@ -176,7 +176,9 @@ final class StageOneIntelligenceEvidenceCollector {
             EvidenceRoute route = routes.get(index);
             results.add(index == 0
                     ? new ProviderEvidence(domain, route.source(), route.role(), EvidenceFetchStatus.SUCCESS,
-                            fetchedAt, summary,
+                            fetchedAt, domain == EvidenceDomain.MARKET_DATA
+                                    ? IntradaySessionSummary.sessionView(summary)
+                                    : IntradaySessionSummary.historicalView(summary),
                             "Session summary built from this run's analysed candles; no extra FYERS call")
                     : new ProviderEvidence(domain, route.source(), route.role(), EvidenceFetchStatus.SKIPPED,
                             fetchedAt, null, "Not called: an earlier source returned usable evidence"));

@@ -113,6 +113,28 @@ final class IntradaySessionSummary {
         return root;
     }
 
+    /**
+     * Market-data view of the summary: today's completed bars, session VWAP and levels, opening range and volume.
+     * Each evidence category gets its own view so that the same payload is not sent twice.
+     */
+    static ObjectNode sessionView(ObjectNode summary) {
+        return project(summary, List.of("session_date", "bar_interval", "bar_format", "completed_bars", "bars",
+                "vwap", "session_high", "session_low", "opening_range", "volume"));
+    }
+
+    /** Historical view of the summary: prior-session and window ranges plus the trend values. */
+    static ObjectNode historicalView(ObjectNode summary) {
+        return project(summary, List.of("session_date", "trend", "daily_context"));
+    }
+
+    private static ObjectNode project(ObjectNode summary, List<String> fields) {
+        ObjectNode view = summary.objectNode();
+        for (String field : fields) {
+            if (summary.has(field)) view.set(field, summary.get(field).deepCopy());
+        }
+        return view;
+    }
+
     private static LocalDate date(Candle candle) {
         return ZonedDateTime.ofInstant(candle.timestamp(), MARKET_ZONE).toLocalDate();
     }
