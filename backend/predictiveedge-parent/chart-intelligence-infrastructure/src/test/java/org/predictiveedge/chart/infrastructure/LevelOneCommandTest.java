@@ -43,6 +43,27 @@ class LevelOneCommandTest {
     }
 
     @Test
+    void withholdsMacroAndCorporateActionEvidenceFromTheModel() throws Exception {
+        var input = evidence();
+        var domains = (ObjectNode) input.path("stocks").path(0).path("evidence_by_domain");
+        domains.putArray("MACRO_AND_ECONOMIC").addObject().put("source", "NSE").put("status", "SUCCESS")
+                .put("fetched_at", cutoff.toString()).put("detail", "").putObject("payload").put("index", "Nifty 50");
+        domains.putArray("CORPORATE_ACTIONS").addObject().put("source", "NSE").put("status", "SUCCESS")
+                .put("fetched_at", cutoff.toString()).put("detail", "").putObject("payload").put("event", "Dividend");
+        var transport = new FixtureTransport(false);
+        var result = command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+        assertThat(result.invoked()).isTrue();
+        var evidence = transport.request.path("stockCandidates").path(0).path("evidence");
+        assertThat(evidence.path("macroAndEconomic").size()).isZero();
+        assertThat(evidence.path("corporateActions").size()).isZero();
+        assertThat(evidence.path("historicalAndPredictive").size()).isEqualTo(1);
+        for (JsonNode shared : transport.request.path("sharedEvidence"))
+            assertThat(shared.path("evidenceType").asText()).isNotEqualTo("macroAndEconomic");
+        assertThat(transport.request.path("stockCandidates").path(0).path("sharedEvidenceRefs").size()).isZero();
+    }
+
+    @Test
     void rejectsInventedEvidenceReferences() {
         var transport = new FixtureTransport(true);
         assertThatThrownBy(() -> command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"),
