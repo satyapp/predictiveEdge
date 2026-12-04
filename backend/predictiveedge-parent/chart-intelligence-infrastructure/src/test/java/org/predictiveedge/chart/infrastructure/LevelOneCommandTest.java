@@ -32,7 +32,7 @@ class LevelOneCommandTest {
         assertThat(transport.systemPrompt).contains("You are the Level 1 advisory analyst");
         assertThat(transport.request.path("analysisConfiguration").path("analysisCutoffTime").asText())
                 .isEqualTo(cutoff.toString());
-        assertThat(transport.request.path("stockCandidates").path(0).path("evidence").size()).isEqualTo(11);
+        assertThat(transport.request.path("stockCandidates").path(0).path("evidence").size()).isPositive();
         assertThat(transport.request.path("analysisConfiguration").path("externalDataRetrievalAllowed").asBoolean())
                 .isFalse();
         var stock = result.analysis().path("stockAnalyses").path(0);
@@ -84,6 +84,22 @@ class LevelOneCommandTest {
         for (JsonNode shared : transport.request.path("sharedEvidence"))
             assertThat(shared.path("evidenceType").asText()).isNotEqualTo("macroAndEconomic");
         assertThat(transport.request.path("stockCandidates").path(0).path("sharedEvidenceRefs").size()).isZero();
+    }
+
+    @Test
+    void sendsOnlyEvidenceTypesThatHaveRowsAndNoEmptyArrays() throws Exception {
+        var transport = new FixtureTransport(false);
+        command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        var evidence = transport.request.path("stockCandidates").path(0).path("evidence");
+        assertThat(evidence.size()).isPositive();
+        evidence.fields().forEachRemaining(type -> {
+            assertThat(type.getValue().isEmpty()).as("evidence type %s must not be empty", type.getKey()).isFalse();
+        });
+        assertThat(evidence.has("macroAndEconomic")).isFalse();
+        assertThat(evidence.has("corporateActions")).isFalse();
+        assertThat(evidence.has("marketDepth")).isFalse();
     }
 
     @Test
@@ -249,6 +265,10 @@ class LevelOneCommandTest {
         return root;
     }
 
+    private static final List<String> EVIDENCE_TYPES = List.of("chartPatterns", "corporateActions",
+            "fundamentalAnalysis", "historicalAndPredictive", "institutionalFlows", "macroAndEconomic", "marketData",
+            "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen");
+
     private final class FixtureTransport implements StructuredChatCompletionTransport {
         private final boolean inventReference;
         private boolean crossCategoryOnFirstCall;
@@ -304,20 +324,22 @@ class LevelOneCommandTest {
                 var scores = stock.putObject("scoreBreakdown");
                 request.path("scoringConfiguration").fieldNames().forEachRemaining(key -> scores.put(key, 90));
                 var coverage = stock.putObject("evidenceAssessment");
-                candidate.fields().forEachRemaining(field -> {
-                    boolean present = !field.getValue().isEmpty();
-                    var row = coverage.putObject(field.getKey()).put("status", present ? "ANALYZED" : "MISSING")
+                // The response must cover every evidence type; types absent from the request are MISSING.
+                for (String key : EVIDENCE_TYPES) {
+                    var values = candidate.path(key);
+                    boolean present = !values.isEmpty();
+                    var row = coverage.putObject(key).put("status", present ? "ANALYZED" : "MISSING")
                             .put("signal", present ? "BULLISH" : "UNKNOWN").put("impact", "LOW")
                             .put("summary", "Fixture");
                     var refs = row.putArray("evidenceRefs");
                     if (present) {
-                        String id = field.getValue().get(0).path("evidenceId").asText();
+                        String id = values.get(0).path("evidenceId").asText();
                         if (inventReference) id = "UNKNOWN";
-                        if (crossCategoryOnFirstCall && calls == 1 && field.getKey().equals("historicalAndPredictive"))
+                        if (crossCategoryOnFirstCall && calls == 1 && key.equals("historicalAndPredictive"))
                             id = candidate.at("/marketData/0/evidenceId").asText();
                         refs.add(id);
                     }
-                });
+                }
                 return json.writeValueAsString(response);
             } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
                 throw new AssertionError(failure);

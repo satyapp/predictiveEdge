@@ -279,7 +279,8 @@ final class LevelOneCommand {
         var evidence = candidate.putObject("evidence");
         for (var domain : EvidenceDomain.values()) {
             String key = KEYS.get(domain);
-            var bucket = evidence.putArray(key);
+            var bucket = json.createArrayNode();
+            // An evidence type with no usable rows is left out of the request rather than sent as an empty array.
             if (stock == null || WITHHELD_FROM_AI.contains(domain)) continue;
             for (JsonNode row : stock.path("evidence_by_domain").path(domain.name())) {
                 if (!"SUCCESS".equals(row.path("status").asText()) || row.path("payload").isNull()
@@ -312,6 +313,7 @@ final class LevelOneCommand {
                     bucket.add(envelope.put("evidenceId", "E" + nextId[0]++));
                 }
             }
+            if (!bucket.isEmpty()) evidence.set(key, bucket);
         }
         // Only evidence from broker and external providers is sent to the AI. Our own screener observation and
         // technical assessment are not, so the AI sees the same inputs the screener used only through provider data.
