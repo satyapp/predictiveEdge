@@ -18,7 +18,9 @@ import org.predictiveedge.chart.application.PreOpenOllamaAnalysis;
 import org.predictiveedge.chart.application.ScreenerRunRecorder;
 import org.predictiveedge.chart.application.StageOneActivityStore;
 import org.predictiveedge.chart.application.StageOneAiResult;
+import org.predictiveedge.chart.application.StockAnalysisViews;
 import org.predictiveedge.chart.domain.IntradaySetupAction;
+import org.predictiveedge.chart.domain.MarketScreenType;
 
 /** Provider-neutral Stage-1 interpretation of deterministic Top Gainer/Loser historical evidence. */
 public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOllamaAnalysisPort {
@@ -30,12 +32,13 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
     private final StageOneIntelligenceEvidenceCollector intelligence;
     private final StageOneGoldenCopyFactory goldenCopies;
     private final StageOneActivityStore store;
+    private final JdbcStockAnalysisViewStore views;
 
     /** {@code store} may be null, in which case no run is saved even when the caller names one. */
     OllamaMarketScreenAnalysisAdapter(ObjectMapper json, StructuredChatCompletionTransport transport,
             String model, int outputTokens, int contextTokens, Clock clock,
             StageOneIntelligenceEvidenceCollector intelligence, StageOneGoldenCopyFactory goldenCopies,
-            StageOneActivityStore store, LevelOneCommand command) {
+            StageOneActivityStore store, LevelOneCommand command, JdbcStockAnalysisViewStore views) {
         this.json = Objects.requireNonNull(json); this.transport = Objects.requireNonNull(transport);
         this.model = required(model, "Model");
         this.command = Objects.requireNonNull(command);
@@ -44,6 +47,7 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
         this.intelligence = Objects.requireNonNull(intelligence);
         this.goldenCopies = Objects.requireNonNull(goldenCopies);
         this.store = store;
+        this.views = views;
     }
 
     /**
@@ -54,6 +58,16 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
     @Override
     public StageOneAiResult analyze(UUID userId, String brokerAccountId,
             MarketScreenHistoricalAnalysisService.Result result, ScreenerRunRecorder.ScreenerRun run) {
+        return analyze(userId, brokerAccountId, result, run, -1);
+    }
+
+    @Override
+    public StageOneAiResult analyze(UUID userId, String brokerAccountId,
+            MarketScreenHistoricalAnalysisService.Result result, ScreenerRunRecorder.ScreenerRun run,
+            long marketPreparationMillis) {
+        var diagnostics = new AnalysisRunDiagnostics();
+        diagnostics.duration("marketPreparation", marketPreparationMillis);
+        long evidenceStarted = System.nanoTime();
         BrokerContext brokerContext = BrokerContext.withoutCredentials(userId, brokerAccountId);
         StageOneStoreEvidenceWriter saved = run == null || store == null ? null
                 : new StageOneStoreEvidenceWriter(store, json, run.searchId(), userId, run.category(),
@@ -68,31 +82,28 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
         result.analyses().forEach(value -> analysedSummaries.put(
                 value.observation().symbol().trim().toUpperCase(Locale.ROOT),
                 IntradaySessionSummary.build(json, value.candles(), result.analysisCutoff(), value.assessment())));
-        ObjectNode evidence = collector.collect(
-                result.ranking().candidates().stream().map(value -> value.symbol()).toList(),
-                result.analysisCutoff(), brokerContext, stage, analysedSummaries);
         Map<String, String> expected = new LinkedHashMap<>();
         result.ranking().candidates().forEach(value -> expected.put(value.symbol(), "INSUFFICIENT_EVIDENCE"));
         result.analyses().forEach(value -> expected.put(value.assessment().symbol(), stance(value.assessment().action())));
         try {
-            var outcome = command.analyze(result, evidence, expected, run != null, transport, model,
-                    outputTokens, contextTokens);
+            ObjectNode evidence = null;
+            try {
+                evidence = collector.collect(result.ranking().candidates().stream().map(value -> value.symbol()).toList(),
+                        result.analysisCutoff(), brokerContext, stage, analysedSummaries);
+            } catch (IllegalStateException failure) {
+                if (!liveRun(result, run)) throw failure;
+                diagnostics.fail(StockAnalysisViews.FailureStage.EVIDENCE, "EVIDENCE_COLLECTION_FAILED",
+                        "The application could not finish collecting or saving the evidence.");
+            } finally {
+                diagnostics.elapsed("evidenceCollection", evidenceStarted);
+            }
+            var outcome = evidence == null ? fallback(result, expected)
+                    : runCommand(result, evidence, expected, run, diagnostics);
             var cautions = new ArrayList<String>();
             outcome.analysis().path("warnings").forEach(warning -> cautions.add(warning.asText()));
             var candidates = new ArrayList<PreOpenOllamaAnalysis.CandidateInterpretation>();
             for (JsonNode stock : outcome.analysis().path("stockAnalyses")) {
-                var recommendation = stock.path("recommendation");
-                String stance = switch (recommendation.path("action").asText()) {
-                    case "BUY" -> "LONG_WATCH";
-                    case "SELL" -> "SHORT_WATCH";
-                    case "INSUFFICIENT_DATA" -> "INSUFFICIENT_EVIDENCE";
-                    default -> recommendation.path("action").asText();
-                };
-                var warnings = new ArrayList<String>();
-                stock.path("warnings").forEach(warning -> warnings.add(warning.asText()));
-                candidates.add(new PreOpenOllamaAnalysis.CandidateInterpretation(stock.path("symbol").asText(),
-                        stance, stock.path("summary").asText(), recommendation.path("entryTrigger").asText(),
-                        String.join(" ", warnings)));
+                candidates.add(toCandidateInterpretation(stock));
             }
             var markets = outcome.analysis().path("marketAssessments");
             String tone = markets.isEmpty() ? "NO_SETUP" : markets.path(0).path("marketTrend").asText();
@@ -101,16 +112,133 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
                 if (!tone.equals(market.path("marketTrend").asText())) tone = "MIXED";
                 summaries.add(market.path("summary").asText());
             }
-            String overview = summaries.isEmpty() ? "No candidates with sufficient evidence for Level 1 analysis."
+            if (summaries.isEmpty() && !candidates.isEmpty()) {
+                candidates.forEach(candidate -> summaries.add(candidate.symbol() + ": " + candidate.thesis()));
+            }
+            String overview = summaries.isEmpty() ? "No candidates were available for Level 1 analysis."
                     : String.join(" ", summaries);
             var analysis = new PreOpenOllamaAnalysis(model, clock.instant(), outcome.invoked(), tone,
                     overview, candidates, cautions);
-            if (saved != null) saved.recordAnalyses(analysis);
+            if (saved != null) {
+                saved.recordAnalyses(analysis);
+                var selections = saved.selectionIds();
+                var stockAnalyses = outcome.analysis().path("stockAnalyses");
+                for (int index = 0; index < candidates.size(); index++) {
+                    var candidate = candidates.get(index);
+                    UUID selectionId = selections.get(candidate.symbol());
+                    if (selectionId != null)
+                        views.save(selectionId, intradayView(stockAnalyses.get(index), candidate, analysis,
+                                diagnostics, expected.get(candidate.symbol())));
+                }
+            }
             return goldenCopies.freeze(result.screenType().name(), command.version(),
                     json.writeValueAsString(outcome.snapshot()), analysis, json.writeValueAsString(outcome.analysis()));
         } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
             throw new IllegalStateException(transport.provider() + " returned invalid structured analysis", failure);
         }
+    }
+
+    private LevelOneCommand.Result runCommand(MarketScreenHistoricalAnalysisService.Result result,
+            ObjectNode evidence, Map<String, String> expected, ScreenerRunRecorder.ScreenerRun run,
+            AnalysisRunDiagnostics diagnostics)
+            throws com.fasterxml.jackson.core.JsonProcessingException {
+        try {
+            return command.analyze(result, evidence, expected, run != null, transport, model,
+                    outputTokens, contextTokens, diagnostics);
+        } catch (IllegalStateException | com.fasterxml.jackson.core.JsonProcessingException failure) {
+            if (!liveRun(result, run)) throw failure;
+            if (!diagnostics.hasFailure()) diagnostics.fail(StockAnalysisViews.FailureStage.REQUEST,
+                    "REQUEST_PREPARATION_FAILED", "The application could not prepare or validate the AI request.");
+            return fallback(result, expected);
+        }
+    }
+
+    private static boolean liveRun(MarketScreenHistoricalAnalysisService.Result result, ScreenerRunRecorder.ScreenerRun run) {
+        return run != null && result.screenType() == MarketScreenType.INTRADAY_OPPORTUNITY;
+    }
+
+    private LevelOneCommand.Result fallback(MarketScreenHistoricalAnalysisService.Result result, Map<String, String> expected) {
+        String reason = "Fresh AI analysis unavailable. Showing the current screener assessment.";
+        var fallback = json.createObjectNode();
+        fallback.putArray("warnings").add(reason);
+        var stockAnalyses = fallback.putArray("stockAnalyses");
+        for (String symbol : expected.keySet()) {
+            var assessment = result.analyses().stream().filter(item -> symbol.equals(item.assessment().symbol()))
+                    .map(MarketScreenHistoricalAnalysisService.InstrumentAnalysis::assessment).findFirst();
+            String summary = assessment.filter(item -> !item.reasons().isEmpty())
+                    .map(item -> String.join(" ", item.reasons())).orElse("No usable technical assessment was available.");
+            var stock = stockAnalyses.addObject().put("symbol", symbol).put("summary", summary);
+            stock.putArray("warnings").add(reason);
+            stock.putObject("recommendation").put("action", "UNAVAILABLE")
+                    .put("entryTrigger", "No fresh AI recommendation was validated.");
+        }
+        return new LevelOneCommand.Result(json.createObjectNode().put("analysisCutoff", result.analysisCutoff().toString()),
+                fallback, false);
+    }
+
+    private StockAnalysisViews.View intradayView(JsonNode stock,
+            PreOpenOllamaAnalysis.CandidateInterpretation candidate, PreOpenOllamaAnalysis analysis,
+            AnalysisRunDiagnostics diagnostics, String screenerAction) throws com.fasterxml.jackson.core.JsonProcessingException {
+        var trade = stock.path("recommendation");
+        var action = StockAnalysisViews.Action.valueOf(trade.path("action").asText());
+        var warnings = new ArrayList<String>();
+        stock.path("warnings").forEach(value -> warnings.add(value.asText()));
+        var evidence = new ArrayList<String>();
+        stock.path("evidenceAssessment").fields().forEachRemaining(item -> evidence.add(item.getKey() + " · "
+                + item.getValue().path("status").asText() + " · " + item.getValue().path("summary").asText()));
+        var strategies = new ArrayList<String>();
+        stock.path("strategyEvaluations").forEach(strategy -> strategies.add(strategy.path("strategyId").asText()
+                + (strategy.path("qualified").asBoolean() ? " · Qualified · " : " · Unqualified · ")
+                + strategy.path("confirmation").asText() + " Risk: " + strategy.path("falseBreakoutRisk").asText()));
+        boolean analysed = analysis.invoked() && stock.has("strategyEvaluations");
+        var status = !analysed ? StockAnalysisViews.Status.EVIDENCE_ONLY
+                : warnings.isEmpty() && action != StockAnalysisViews.Action.INSUFFICIENT_DATA
+                        ? StockAnalysisViews.Status.COMPLETE : StockAnalysisViews.Status.PARTIAL;
+        boolean actionable = action == StockAnalysisViews.Action.BUY || action == StockAnalysisViews.Action.SELL;
+        String invalidation = trade.path("invalidationCondition").asText("");
+        String risk = invalidation.isBlank() ? candidate.risk() : candidate.risk() + " Invalidation: " + invalidation;
+        var detail = diagnostics.snapshot();
+        if (stock.has("diagnosticFailure")) {
+            var failure = json.treeToValue(stock.get("diagnosticFailure"), StockAnalysisViews.Failure.class);
+            detail = new StockAnalysisViews.Diagnostics(StockAnalysisViews.AiResponse.NOT_REQUESTED, failure,
+                    detail.elapsedMillis(), detail.aiRequests(), detail.previousFailures());
+        }
+        return new StockAnalysisViews.View(StockAnalysisViews.Horizon.INTRADAY, status, action, candidate.thesis(),
+                candidate.confirmation(), risk, analysed ? analysis.model() : null, analysis.generatedAt(),
+                number(stock.path("setupScore")), actionable ? number(trade.path("entryPrice")) : null,
+                actionable ? number(trade.path("stopLoss")) : null, actionable ? number(trade.path("target1")) : null,
+                actionable ? number(trade.path("target2")) : null, List.copyOf(evidence), List.copyOf(warnings),
+                List.copyOf(strategies), detail, screenerAction);
+    }
+
+    private static java.math.BigDecimal number(JsonNode value) {
+        return value.isNumber() ? value.decimalValue() : null;
+    }
+
+    static PreOpenOllamaAnalysis.CandidateInterpretation toCandidateInterpretation(JsonNode stock) {
+        var recommendation = stock.path("recommendation");
+        String stance = switch (recommendation.path("action").asText()) {
+            case "BUY" -> "LONG_WATCH";
+            case "SELL" -> "SHORT_WATCH";
+            case "INSUFFICIENT_DATA" -> "INSUFFICIENT_EVIDENCE";
+            default -> recommendation.path("action").asText();
+        };
+        var warnings = new ArrayList<String>();
+        stock.path("warnings").forEach(warning -> {
+            String text = warning.asText("");
+            if (!text.isBlank()) warnings.add(text);
+        });
+        String summary = stock.path("summary").asText();
+        String confirmation = recommendation.path("entryTrigger").asText("");
+        if (confirmation.isBlank()) {
+            // The structured result can lack a trigger when there is no actionable setup.
+            confirmation = warnings.isEmpty() ? "No entry trigger was provided." : warnings.getFirst();
+        }
+        String risk = warnings.isEmpty() ? stock.path("signalAssessment").path("summary").asText("") :
+                String.join(" ", warnings);
+        if (risk.isBlank()) risk = "No candidate-specific risk warning was provided.";
+        return new PreOpenOllamaAnalysis.CandidateInterpretation(stock.path("symbol").asText(), stance,
+                summary.isBlank() ? "No candidate summary was provided." : summary, confirmation, risk);
     }
 
     /** Keeps deterministic identity and direction authoritative without discarding useful model explanations. */

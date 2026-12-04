@@ -29,7 +29,7 @@ class OpenRouterLevelOneTransportTest {
                 """;
         URI endpoint = URI.create("https://example.test/api/v1/chat/completions");
         var transport = new OpenRouterStructuredChatCompletionTransport(json, client, endpoint,
-                Duration.ofSeconds(5), "test-key", "", "");
+                Duration.ofSeconds(5), "test-key", "", "", true);
         var schema = json.createObjectNode().put("type", "object");
         var reply = transport.completeWithUsage("fixture", "System instructions", "{\"snapshotId\":\"test\"}", schema, 2000);
         var http = client.request;
@@ -41,13 +41,61 @@ class OpenRouterLevelOneTransportTest {
         assertThat(body.at("/response_format/json_schema/strict").asBoolean()).isTrue();
         assertThat(body.at("/response_format/json_schema/schema")).isEqualTo(schema);
         assertThat(body.at("/provider/require_parameters").asBoolean()).isTrue();
+        assertThat(body.has("temperature")).isFalse();
         assertThat(reply.usage().path("prompt_tokens").asInt()).isEqualTo(45);
 
         client.body = """
                 {"choices":[{"finish_reason":"length","message":{"content":"{}"}}]}
                 """;
         assertThatThrownBy(() -> transport.complete("fixture", "System instructions", "{}", schema, 2000))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("did not complete");
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("2000-token output limit");
+    }
+
+    @Test
+    void retriesWithSameModelAndSchemaInPromptWhenStrictRoutingIsRejected() throws Exception {
+        var json = new ObjectMapper();
+        var client = new StubClient();
+        client.firstResponse = new StubResponse(null, """
+                {"error":{"message":"No endpoints found that can handle the requested parameters."}}
+                """, 404);
+        client.body = """
+                {"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}
+                """;
+        var transport = new OpenRouterStructuredChatCompletionTransport(json, client,
+                URI.create("https://example.test/api/v1/chat/completions"), Duration.ofSeconds(5),
+                "test-key", "", "", true);
+        var schema = json.createObjectNode().put("type", "object");
+
+        assertThat(transport.complete("fixture", "System instructions", "Synthetic input", schema, 2000))
+                .isEqualTo("{}");
+        var retry = json.readTree(body(client.request));
+        assertThat(retry.path("model").asText()).isEqualTo("fixture");
+        assertThat(retry.at("/response_format/type").asText()).isEqualTo("json_object");
+        assertThat(retry.at("/messages/0/content").asText()).contains("System instructions", schema.toString());
+        assertThat(retry.at("/messages/1/content").asText()).isEqualTo("Synthetic input");
+    }
+
+    @Test
+    void startsHaikuLevelOneInJsonObjectModeAndIdentifiesRoutingFailures() throws Exception {
+        var json = new ObjectMapper();
+        var client = new StubClient();
+        client.firstResponse = new StubResponse(null, """
+                {"error":{"message":"No endpoints found that can handle the requested parameters."}}
+                """, 404);
+        var transport = new OpenRouterStructuredChatCompletionTransport(json, client,
+                URI.create("https://example.test/api/v1/chat/completions"), Duration.ofSeconds(5),
+                "test-key", "", "", true);
+        var schema = json.createObjectNode().put("type", "object");
+
+        assertThatThrownBy(() -> transport.complete("anthropic/claude-haiku-5.5",
+                "System instructions", "Synthetic input", schema, 2000))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("HTTP 404 in json_object mode")
+                .hasMessageContaining("no provider route");
+        var request = json.readTree(body(client.request));
+        assertThat(request.at("/response_format/type").asText()).isEqualTo("json_object");
+        assertThat(request.at("/reasoning/effort").asText()).isEqualTo("low");
+        assertThat(request.at("/messages/0/content").asText()).contains(schema.toString());
     }
 
     private static String body(HttpRequest request) throws Exception {
@@ -69,12 +117,18 @@ class OpenRouterLevelOneTransportTest {
     private static final class StubClient extends HttpClient {
         private HttpRequest request;
         private String body;
+        private StubResponse firstResponse;
 
         @Override
         @SuppressWarnings("unchecked")
         public <T> HttpResponse<T> send(HttpRequest sent, HttpResponse.BodyHandler<T> handler) {
             request = sent;
-            return (HttpResponse<T>) new StubResponse(sent, body);
+            if (firstResponse != null) {
+                var response = firstResponse;
+                firstResponse = null;
+                return (HttpResponse<T>) response;
+            }
+            return (HttpResponse<T>) new StubResponse(sent, body, 200);
         }
 
         @Override public Optional<java.net.CookieHandler> cookieHandler() { return Optional.empty(); }
@@ -99,8 +153,7 @@ class OpenRouterLevelOneTransportTest {
         }
     }
 
-    private record StubResponse(HttpRequest request, String body) implements HttpResponse<String> {
-        @Override public int statusCode() { return 200; }
+    private record StubResponse(HttpRequest request, String body, int statusCode) implements HttpResponse<String> {
         @Override public Optional<HttpResponse<String>> previousResponse() { return Optional.empty(); }
         @Override public java.net.http.HttpHeaders headers() {
             return java.net.http.HttpHeaders.of(java.util.Map.of(), (name, value) -> true);

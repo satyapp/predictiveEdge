@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
+import org.predictiveedge.chart.application.StockAnalysisViews.Failure;
+import org.predictiveedge.chart.application.StockAnalysisViews.FailureStage;
 import org.predictiveedge.intelligence.connector.EvidenceDomain;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -119,6 +121,15 @@ final class LevelOneCommand {
     Result analyze(MarketScreenHistoricalAnalysisService.Result source, JsonNode collected,
             Map<String, String> stances, boolean realTime, StructuredChatCompletionTransport transport,
             String model, int outputTokens, int contextTokens) throws JsonProcessingException {
+        return analyze(source, collected, stances, realTime, transport, model, outputTokens, contextTokens,
+                new AnalysisRunDiagnostics());
+    }
+
+    Result analyze(MarketScreenHistoricalAnalysisService.Result source, JsonNode collected,
+            Map<String, String> stances, boolean realTime, StructuredChatCompletionTransport transport,
+            String model, int outputTokens, int contextTokens, AnalysisRunDiagnostics diagnostics)
+            throws JsonProcessingException {
+        long preparationStarted = System.nanoTime();
         Instant cutoff = source.analysisCutoff();
         String snapshotId = UUID.randomUUID().toString();
         var snapshot = json.createObjectNode();
@@ -150,12 +161,21 @@ final class LevelOneCommand {
 
         for (var entry : stances.entrySet()) {
             String symbol = entry.getKey();
-            var candidate = candidate(base, symbol, entry.getValue(), stocks.get(symbol), analyses.get(symbol),
+            var analysis = analyses.get(symbol);
+            var candidate = candidate(base, symbol, entry.getValue(), stocks.get(symbol), analysis,
                     cutoff, realTime, nextEvidenceId, shared);
-            if (candidate.path("requiredStance").asText().equals("INSUFFICIENT_EVIDENCE")
-                    || CRITICAL.stream().anyMatch(key -> candidate.path("evidence").path(key).isEmpty())) {
+            var missing = CRITICAL.stream().filter(key -> candidate.path("evidence").path(key).isEmpty())
+                    .sorted().toList();
+            if ("INSUFFICIENT_EVIDENCE".equals(entry.getValue())) {
                 excludedCandidates.add(candidate);
-                bySymbol.put(symbol, insufficient(candidate, "Critical price or technical evidence is unavailable."));
+                String reason = analysis == null || analysis.assessment().reasons().isEmpty()
+                        ? "No usable historical technical assessment was available."
+                        : String.join(" ", analysis.assessment().reasons());
+                bySymbol.put(symbol, excluded(candidate, reason, FailureStage.EVIDENCE, "TECHNICAL_EVIDENCE_MISSING"));
+            } else if (!missing.isEmpty()) {
+                excludedCandidates.add(candidate);
+                bySymbol.put(symbol, excluded(candidate, "Missing usable Level 1 evidence: "
+                        + String.join(", ", missing) + ".", FailureStage.EVIDENCE, "CRITICAL_EVIDENCE_MISSING"));
             } else {
                 candidates.add(candidate);
             }
@@ -163,39 +183,58 @@ final class LevelOneCommand {
 
         int fixedBytes = bytes(systemPrompt) + bytes(write(responseSchema)) + REQUEST_OVERHEAD;
         int allowance = contextTokens - outputTokens - fixedBytes;
+        diagnostics.elapsed("requestPreparation", preparationStarted);
         for (int offset = 0; offset < candidates.size();) {
+            long requestStarted = System.nanoTime();
             var batch = json.createArrayNode();
+            ObjectNode request = null;
+            String requestJson = null;
             String requestId = UUID.randomUUID().toString();
             long outputPerCandidate = 1300L + 170L * enabledStrategyIds.size();
             int batchLimit = (int) Math.clamp(outputTokens / outputPerCandidate, 1, MAX_BATCH_SIZE);
             while (offset < candidates.size() && batch.size() < batchLimit) {
                 var item = candidates.get(offset);
                 batch.add(item);
-                if (bytes(write(batchRequest(base, requestId, batch, shared))) > allowance) {
+                var trial = batchRequest(base, requestId, batch, shared);
+                String trialJson = write(trial);
+                if (bytes(trialJson) > allowance) {
                     batch.remove(batch.size() - 1);
                     if (!batch.isEmpty()) break;
                     excludedCandidates.add(item);
                     bySymbol.put(item.path("symbol").asText(),
-                            insufficient(item, "Evidence exceeds the configured model context budget."));
+                            excluded(item, "Evidence exceeds the configured model context budget.",
+                                    FailureStage.REQUEST, "CONTEXT_BUDGET_EXCEEDED"));
+                } else {
+                    request = trial;
+                    requestJson = trialJson;
                 }
                 offset++;
             }
-            if (batch.isEmpty()) continue;
-            var request = batchRequest(base, requestId, batch, shared);
-            if (!requestValidator.validate(request).isEmpty())
+            if (request == null) {
+                diagnostics.elapsed("requestPreparation", requestStarted);
+                continue;
+            }
+            boolean validRequest = requestValidator.validate(request).isEmpty();
+            diagnostics.elapsed("requestPreparation", requestStarted);
+            if (!validRequest)
                 throw new IllegalStateException("Level 1 request does not match the configured schema");
 
-            String userPrompt = write(request);
             // Sizes per batch show how close each request runs to the context budget.
             LOG.info("Level 1 request: candidates={} user_chars={} system_chars={} budget_chars={} "
-                    + "context_tokens={} output_tokens={}", batch.size(), userPrompt.length(),
+                    + "context_tokens={} output_tokens={}", request.path("stockCandidates").size(), requestJson.length(),
                     systemPrompt.length(), allowance, contextTokens, outputTokens);
-            var completion = transport.completeWithUsage(model, systemPrompt, userPrompt, responseSchema, outputTokens);
-            JsonNode response = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                    .readTree(completion.content());
-            validateResponse(response, request, bySymbol);
+            JsonNode response;
+            try {
+                response = completeAndValidate(transport, model, systemPrompt, request, requestJson,
+                        outputTokens, usage, bySymbol, diagnostics);
+            } catch (ResponseCorrectionException invalidResponse) {
+                String correction = invalidResponse.correction();
+                if (!"openrouter".equals(transport.provider())
+                        || bytes(requestJson) + bytes(correction) > allowance) throw invalidResponse;
+                response = completeAndValidate(transport, model, systemPrompt + correction, request, requestJson,
+                        outputTokens, usage, bySymbol, diagnostics);
+            }
             requests.add(request);
-            if (completion.usage() != null) usage.add(completion.usage());
             markets.add(response.get("marketAssessment"));
             response.path("warnings").forEach(warnings::add);
         }
@@ -215,7 +254,9 @@ final class LevelOneCommand {
         }
         var marketTime = cutoff.atZone(MARKET_ZONE);
         LocalTime time = marketTime.toLocalTime();
-        String session = time.isBefore(LocalTime.of(9, 0)) || !time.isBefore(LocalTime.of(15, 30))
+        String session = !source.tradingDate().equals(marketTime.toLocalDate())
+                || marketTime.getDayOfWeek().getValue() > 5
+                || time.isBefore(LocalTime.of(9, 0)) || !time.isBefore(LocalTime.of(15, 30))
                 ? "CLOSED" : time.isBefore(LocalTime.of(9, 15)) ? "PRE_OPEN" : "REGULAR";
         var config = base.putObject("analysisConfiguration").put("exchange", "NSE").put("segment", "EQUITY")
                 .put("tradingStyle", "INTRADAY").put("analysisDate", source.tradingDate().toString())
@@ -312,7 +353,7 @@ final class LevelOneCommand {
         return evidence;
     }
 
-    private static void redact(JsonNode value) {
+    static void redact(JsonNode value) {
         if (value.isObject()) {
             var fields = value.fields();
             while (fields.hasNext()) {
@@ -337,13 +378,65 @@ final class LevelOneCommand {
         return request;
     }
 
+    private JsonNode completeAndValidate(StructuredChatCompletionTransport transport, String model, String prompt,
+            ObjectNode request, String requestJson, int outputTokens, ArrayNode usage, Map<String, ObjectNode> bySymbol,
+            AnalysisRunDiagnostics diagnostics)
+            throws JsonProcessingException {
+        StructuredChatCompletionTransport.Completion completion;
+        long providerStarted = System.nanoTime();
+        diagnostics.requested();
+        try {
+            completion = transport.completeWithUsage(model, prompt, requestJson, responseSchema, outputTokens);
+            diagnostics.received();
+        } catch (IllegalStateException failure) {
+            diagnostics.rejectedByProvider(failure);
+            throw failure;
+        } finally {
+            diagnostics.elapsed("aiProvider", providerStarted);
+        }
+        if (completion.usage() != null) usage.add(completion.usage());
+        long validationStarted = System.nanoTime();
+        try {
+            JsonNode response = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(completion.content());
+            validateResponse(response, request, bySymbol);
+            diagnostics.validated();
+            return response;
+        } catch (JsonProcessingException failure) {
+            diagnostics.fail(FailureStage.RESPONSE_PROCESSING, "INVALID_JSON", "The AI responded, but its output was not valid JSON.");
+            throw failure;
+        } catch (IllegalStateException failure) {
+            String detail = failure instanceof ResponseCorrectionException
+                    ? failure.getMessage() : "The response did not pass the app's candidate, strategy, or evidence checks.";
+            diagnostics.fail(FailureStage.RESPONSE_PROCESSING, "RESPONSE_VALIDATION_FAILED", detail);
+            throw failure;
+        } finally {
+            diagnostics.elapsed("responseProcessing", validationStarted);
+        }
+    }
+
     private void validateResponse(JsonNode response, ObjectNode request, Map<String, ObjectNode> bySymbol) {
-        if (!responseValidator.validate(response).isEmpty()
-                || !request.get("requestId").equals(response.get("requestId"))
+        var errors = responseValidator.validate(response);
+        if (!errors.isEmpty()) {
+            String issues = errors.stream().map(error -> {
+                String detail = error.getKeyword() + " at " + error.getEvaluationPath();
+                if ("required".equals(error.getKeyword()) && error.getProperty() != null)
+                    detail += " (missing " + error.getProperty() + ")";
+                return detail;
+            }).distinct().sorted().limit(4).collect(java.util.stream.Collectors.joining("; "));
+            throw new ResponseCorrectionException("Level 1 response failed schema validation: " + issues,
+                    "Fix these response schema violations: " + issues + ". "
+                    + "Use only schema fields, including all required fields with the specified types and allowed values.");
+        }
+        if (!request.get("requestId").equals(response.get("requestId"))
                 || !request.get("snapshotId").equals(response.get("snapshotId"))) {
-            throw new IllegalStateException("Level 1 response does not match the request and schema");
+            String field = !request.get("requestId").equals(response.get("requestId")) ? "requestId" : "snapshotId";
+            throw new ResponseCorrectionException("Level 1 response did not echo the request's " + field,
+                    "Copy requestId " + request.path("requestId").asText()
+                    + " and snapshotId " + request.path("snapshotId").asText() + " exactly.");
         }
         var expected = new HashMap<String, JsonNode>();
+        var validated = new HashMap<String, ObjectNode>();
         request.path("stockCandidates").forEach(item -> expected.put(item.path("symbol").asText(), item));
         for (JsonNode item : response.path("stockAnalyses")) {
             String symbol = item.path("symbol").asText();
@@ -352,13 +445,15 @@ final class LevelOneCommand {
             validateCoverage(item, input, request.path("sharedEvidence"));
             var result = (ObjectNode) item;
             result.set("qualifiedScreenerCategories", input.get("qualifiedScreenerCategories"));
-            applyRisk(result, input.path("requiredStance").asText());
-            bySymbol.put(symbol, result);
+            applyRisk(result, input.path("requiredStance").asText(), request.path("analysisConfiguration"));
+            validated.put(symbol, result);
         }
         if (!expected.isEmpty()) throw new IllegalStateException("Level 1 omitted one or more candidates");
+        bySymbol.putAll(validated);
     }
 
     private void validateCoverage(JsonNode item, JsonNode input, JsonNode shared) {
+        String symbol = input.path("symbol").asText();
         var allowedRefs = new HashMap<String, Set<String>>();
         var sharedIds = new HashSet<String>();
         input.path("sharedEvidenceRefs").forEach(ref -> sharedIds.add(ref.asText()));
@@ -372,7 +467,7 @@ final class LevelOneCommand {
             allowedRefs.put(key, ids);
             var assessment = item.path("evidenceAssessment").path(key);
             var refs = assessment.path("evidenceRefs");
-            validateRefs(refs, ids);
+            validateRefs(refs, ids, symbol, "evidenceAssessment." + key);
             String status = assessment.path("status").asText();
             if ((ids.isEmpty() && !UNKNOWN_STATUSES.contains(status))
                     || ("ANALYZED".equals(status) && refs.isEmpty())
@@ -386,21 +481,47 @@ final class LevelOneCommand {
             if (!pending.remove(strategy.path("strategyId").asText()))
                 throw new IllegalStateException("Level 1 returned an unexpected or duplicate strategy evaluation");
             var refs = strategy.path("evidenceRefs");
-            validateRefs(refs, allRefs);
+            validateRefs(refs, allRefs, symbol, "strategy " + strategy.path("strategyId").asText());
             if (strategy.path("qualified").asBoolean() && refs.isEmpty())
                 throw new IllegalStateException("Qualified strategy has no supporting evidence");
         });
         if (!pending.isEmpty()) throw new IllegalStateException("Level 1 omitted a strategy evaluation");
     }
 
-    private static void validateRefs(JsonNode refs, Set<String> allowed) {
+    private static void validateRefs(JsonNode refs, Set<String> allowed, String symbol, String field) {
         for (JsonNode ref : refs) {
             if (!allowed.contains(ref.asText()))
-                throw new IllegalStateException("Level 1 returned an unresolved or out-of-scope evidence reference");
+                throw invalidCitation(symbol, field, allowed);
         }
     }
 
-    private void applyRisk(ObjectNode stock, String stance) {
+    private static ResponseCorrectionException invalidCitation(String symbol, String field, Set<String> allowed) {
+        String permitted = allowed.isEmpty() ? "Use an empty evidenceRefs array for this field."
+                : "For this field, choose relevant IDs only from: "
+                        + String.join(", ", allowed.stream().sorted().toList()) + ".";
+        return new ResponseCorrectionException(
+                "Level 1 returned an unresolved or out-of-scope evidence reference for " + symbol + " in " + field,
+                "The previous reply had an invalid evidence citation for " + symbol + " in " + field + ". " + permitted
+                + " In every evidenceRefs array, copy only exact evidenceId values from the request. "
+                + "Use candidate evidence and shared evidence that candidate references. "
+                + "For an evidence assessment, cite only IDs in its own category. "
+                + "Reassess any conclusion that lacks support and preserve all required fields.");
+    }
+
+    private static final class ResponseCorrectionException extends IllegalStateException {
+        private final String correction;
+
+        private ResponseCorrectionException(String message, String guidance) {
+            super(message);
+            correction = "\n\nRegenerate the full response. " + guidance;
+        }
+
+        private String correction() {
+            return correction;
+        }
+    }
+
+    private void applyRisk(ObjectNode stock, String stance, JsonNode configuration) {
         var trade = (ObjectNode) stock.get("recommendation");
         String action = trade.path("action").asText();
         var risk = template.path("riskConfiguration");
@@ -422,6 +543,11 @@ final class LevelOneCommand {
                 .putNull("rewardRiskRatioTarget2").putNull("riskPerShare").putNull("rewardPerShareTarget1")
                 .putNull("rewardPerShareTarget2");
         if (!"BUY".equals(action) && !"SELL".equals(action)) return;
+        if ("REALTIME".equals(configuration.path("inputSource").asText())
+                && !"REGULAR".equals(configuration.path("marketSession").asText())) {
+            reject(stock, trade, "WAIT", "Awaiting same-session confirmation during regular market hours.");
+            return;
+        }
         boolean buy = "BUY".equals(action);
         String direction = buy ? "LONG" : "SHORT";
         if (CRITICAL.stream().anyMatch(key -> UNKNOWN_STATUSES.contains(
@@ -499,6 +625,13 @@ final class LevelOneCommand {
     private static void reject(ObjectNode stock, ObjectNode trade, String action, String reason) {
         trade.put("action", action);
         ((ArrayNode) stock.get("warnings")).add(reason);
+    }
+
+    private ObjectNode excluded(JsonNode input, String reason, FailureStage stage, String code) {
+        var result = insufficient(input, reason);
+        result.set("diagnosticFailure", json.valueToTree(new Failure(stage, code, reason)));
+        if (stage == FailureStage.REQUEST) ((ObjectNode) result.get("recommendation")).put("action", "UNAVAILABLE");
+        return result;
     }
 
     private ObjectNode insufficient(JsonNode input, String reason) {

@@ -48,6 +48,47 @@ class LevelOneCommandTest {
         assertThatThrownBy(() -> command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"),
                 false, transport, "test-model", 4096, 65536))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("evidence reference");
+        assertThat(transport.calls).isEqualTo(2);
+    }
+
+    @Test
+    void retriesAnOutOfCategoryCitationWithTheAllowedIds() throws Exception {
+        var transport = new FixtureTransport(false);
+        transport.crossCategoryOnFirstCall = true;
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        assertThat(transport.calls).isEqualTo(2);
+        var allowed = transport.request.at("/stockCandidates/0/evidence/historicalAndPredictive/0/evidenceId");
+        assertThat(transport.systemPrompt).contains("DEMO in evidenceAssessment.historicalAndPredictive",
+                "choose relevant IDs only from: " + allowed.asText());
+        assertThat(result.analysis().at("/stockAnalyses/0/evidenceAssessment/historicalAndPredictive/evidenceRefs/0"))
+                .isEqualTo(allowed);
+    }
+
+    @Test
+    void retriesSchemaViolationsWithTheRelevantFieldAndRule() throws Exception {
+        var transport = new FixtureTransport(false);
+        transport.wrongPriceTypeOnFirstCall = true;
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        assertThat(transport.calls).isEqualTo(2);
+        assertThat(transport.systemPrompt).contains("response schema violations", "target1", "type");
+        assertThat(result.analysis().at("/stockAnalyses/0/recommendation/target1").isNumber()).isTrue();
+    }
+
+    @Test
+    void retriesRequestIdMismatchWithTheExactTrustedIdentifiers() throws Exception {
+        var transport = new FixtureTransport(false);
+        transport.wrongRequestIdOnFirstCall = true;
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        assertThat(result.invoked()).isTrue();
+        assertThat(transport.calls).isEqualTo(2);
+        assertThat(transport.systemPrompt).contains("Copy requestId " + transport.request.path("requestId").asText(),
+                "and snapshotId " + transport.request.path("snapshotId").asText() + " exactly.");
     }
 
     @Test
@@ -97,9 +138,29 @@ class LevelOneCommandTest {
                     Map.of("DEMO", "LONG_WATCH"), false, transport, "test-model", 4096, context);
             assertThat(result.invoked()).isFalse();
             assertThat(result.analysis().path("stockAnalyses").path(0).path("recommendation").path("action").asText())
-                    .isEqualTo("INSUFFICIENT_DATA");
+                    .isEqualTo(context == 4096 ? "UNAVAILABLE" : "INSUFFICIENT_DATA");
+            var stock = result.analysis().at("/stockAnalyses/0");
+            var candidate = OllamaMarketScreenAnalysisAdapter.toCandidateInterpretation(stock);
+            assertThat(candidate.stance()).isEqualTo(context == 4096 ? "UNAVAILABLE" : "INSUFFICIENT_EVIDENCE");
+            assertThat(stock.path("diagnosticFailure").path("stage").asText())
+                    .isEqualTo(context == 4096 ? "REQUEST" : "EVIDENCE");
+            assertThat(candidate.confirmation()).isEqualTo(stock.at("/warnings/0").asText());
         }
         assertThat(transport.request).isNull();
+    }
+
+    @Test
+    void reportsAReceivedResponseThatTheApplicationCouldNotValidate() {
+        var transport = new FixtureTransport(true);
+        var diagnostics = new AnalysisRunDiagnostics();
+        assertThatThrownBy(() -> command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"),
+                false, transport, "test-model", 4096, 65536, diagnostics))
+                .isInstanceOf(IllegalStateException.class);
+        var detail = diagnostics.snapshot();
+        assertThat(detail.aiResponse()).isEqualTo(org.predictiveedge.chart.application.StockAnalysisViews.AiResponse.RECEIVED);
+        assertThat(detail.failure().code()).isEqualTo("RESPONSE_VALIDATION_FAILED");
+        assertThat(detail.aiRequests()).isEqualTo(2);
+        assertThat(detail.elapsedMillis()).containsKeys("requestPreparation", "aiProvider", "responseProcessing");
     }
 
     private MarketScreenHistoricalAnalysisService.Result screen() {
@@ -127,6 +188,10 @@ class LevelOneCommandTest {
 
     private final class FixtureTransport implements StructuredChatCompletionTransport {
         private final boolean inventReference;
+        private boolean crossCategoryOnFirstCall;
+        private boolean wrongPriceTypeOnFirstCall;
+        private boolean wrongRequestIdOnFirstCall;
+        private int calls;
         private JsonNode request;
         private String systemPrompt;
         private ObjectNode schema;
@@ -140,6 +205,7 @@ class LevelOneCommandTest {
         @Override
         public String complete(String model, String systemPrompt, String userPrompt, ObjectNode schema, int tokens) {
             try {
+                calls++;
                 request = json.readTree(userPrompt);
                 this.systemPrompt = systemPrompt;
                 this.schema = schema;
@@ -147,6 +213,7 @@ class LevelOneCommandTest {
                 var response = json.createObjectNode();
                 for (String key : List.of("requestId", "snapshotId", "schemaVersion", "analysisLevel"))
                     response.set(key, request.get(key));
+                if (wrongRequestIdOnFirstCall && calls == 1) response.put("requestId", "wrong-request");
                 response.putObject("marketAssessment").put("marketTrend", "BULLISH").put("summary", "Fixture");
                 response.putArray("warnings");
                 var candidate = request.path("stockCandidates").path(0).path("evidence");
@@ -170,6 +237,7 @@ class LevelOneCommandTest {
                         .put("target1", 105).put("target2", 120).put("holdingPeriod", "INTRADAY")
                         .put("invalidationCondition", "Below stop");
                 trade.putObject("entryRange").put("minimum", 99).put("maximum", 101);
+                if (wrongPriceTypeOnFirstCall && calls == 1) trade.put("target1", "105");
                 var scores = stock.putObject("scoreBreakdown");
                 request.path("scoringConfiguration").fieldNames().forEachRemaining(key -> scores.put(key, 90));
                 var coverage = stock.putObject("evidenceAssessment");
@@ -179,7 +247,13 @@ class LevelOneCommandTest {
                             .put("signal", present ? "BULLISH" : "UNKNOWN").put("impact", "LOW")
                             .put("summary", "Fixture");
                     var refs = row.putArray("evidenceRefs");
-                    if (present) refs.add(inventReference ? "UNKNOWN" : field.getValue().get(0).path("evidenceId").asText());
+                    if (present) {
+                        String id = field.getValue().get(0).path("evidenceId").asText();
+                        if (inventReference) id = "UNKNOWN";
+                        if (crossCategoryOnFirstCall && calls == 1 && field.getKey().equals("historicalAndPredictive"))
+                            id = candidate.at("/marketData/0/evidenceId").asText();
+                        refs.add(id);
+                    }
                 });
                 return json.writeValueAsString(response);
             } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {

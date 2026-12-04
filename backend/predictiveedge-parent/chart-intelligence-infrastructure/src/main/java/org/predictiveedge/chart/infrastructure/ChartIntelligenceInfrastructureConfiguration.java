@@ -49,8 +49,31 @@ public class ChartIntelligenceInfrastructureConfiguration {
     }
 
     @Bean
-    IntradayListRecorder intradayListRecorder(StageOneActivityStore store) {
-        return new IntradayListRecorder(store);
+    IntradayListRecorder intradayListRecorder(StageOneActivityStore store, JdbcStockAnalysisViewStore views) {
+        return new IntradayListRecorder(store, views::allowsIntradayList);
+    }
+
+    @Bean
+    JdbcStockAnalysisViewStore stockAnalysisViewStore(JdbcTemplate jdbc, ObjectMapper json) {
+        return new JdbcStockAnalysisViewStore(jdbc, json);
+    }
+
+    @Bean
+    org.predictiveedge.chart.application.StockAnalysisViews stockAnalysisViews(JdbcStockAnalysisViewStore views,
+            LevelOneModel model, ObjectMapper json, IntelligenceDataConnector connector,
+            HistoricalMarketDataProvider history, LiveMarketDataInstrumentResolver instruments,
+            org.predictiveedge.marketintelligence.application.MarketSessionPort sessions) {
+        return new PositionalStockAnalysisViews(views, model, json, connector, history, instruments, sessions,
+                Clock.systemUTC());
+    }
+
+    @Bean
+    org.predictiveedge.chart.application.MarketScreenOllamaAnalysisPort marketScreenAnalysisPort(
+            ObjectMapper json, LevelOneModel model, StageOneIntelligenceEvidenceCollector intelligence,
+            StageOneGoldenCopyFactory goldenCopies, StageOneActivityStore store, LevelOneCommand command,
+            JdbcStockAnalysisViewStore views) {
+        return new OllamaMarketScreenAnalysisAdapter(json, model.transport(), model.model(), model.outputTokens(),
+                model.contextTokens(), Clock.systemUTC(), intelligence, goldenCopies, store, command, views);
     }
 
     @Bean
@@ -150,25 +173,22 @@ public class ChartIntelligenceInfrastructureConfiguration {
     @Bean
     @ConditionalOnProperty(prefix = "predictiveedge.ai.level-one", name = "provider",
             havingValue = "ollama", matchIfMissing = true)
-    org.predictiveedge.chart.application.MarketScreenOllamaAnalysisPort marketScreenOllamaAnalysisPort(
+    LevelOneModel ollamaLevelOneModel(
             ObjectMapper json,
             @Value("${predictiveedge.ai.ollama.model:qwen3:8b}") String model,
             @Value("${predictiveedge.ai.ollama.endpoint:http://localhost:11434/api/chat}") URI endpoint,
             @Value("${predictiveedge.ai.ollama.timeout-seconds:360}") long timeoutSeconds,
             @Value("${predictiveedge.ai.ollama.context-window-tokens:32768}") int contextTokens,
-            @Value("${predictiveedge.ai.ollama.maximum-output-tokens:2048}") int outputTokens,
-            StageOneIntelligenceEvidenceCollector intelligence, StageOneGoldenCopyFactory goldenCopies,
-            StageOneActivityStore store, LevelOneCommand command) {
+            @Value("${predictiveedge.ai.ollama.maximum-output-tokens:2048}") int outputTokens) {
         Duration timeout = Duration.ofSeconds(timeoutSeconds);
         var transport = new OllamaStructuredChatCompletionTransport(json,
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), endpoint, timeout, contextTokens);
-        return new OllamaMarketScreenAnalysisAdapter(json, transport, model, outputTokens, contextTokens,
-                Clock.systemUTC(), intelligence, goldenCopies, store, command);
+        return new LevelOneModel(transport, model, outputTokens, contextTokens);
     }
 
     @Bean
     @ConditionalOnProperty(prefix = "predictiveedge.ai.level-one", name = "provider", havingValue = "openrouter")
-    org.predictiveedge.chart.application.MarketScreenOllamaAnalysisPort openRouterMarketScreenAnalysisPort(
+    LevelOneModel openRouterLevelOneModel(
             ObjectMapper json,
             @Value("${predictiveedge.ai.openrouter.api-key:}") String apiKey,
             @Value("${predictiveedge.ai.openrouter.level-one-model:anthropic/claude-haiku-5.5}") String model,
@@ -177,15 +197,12 @@ public class ChartIntelligenceInfrastructureConfiguration {
             @Value("${predictiveedge.ai.openrouter.level-one-maximum-output-tokens:2048}") int outputTokens,
             @Value("${predictiveedge.ai.openrouter.level-one-context-window-tokens:65536}") int contextTokens,
             @Value("${predictiveedge.ai.openrouter.application-url:}") String applicationUrl,
-            @Value("${predictiveedge.ai.openrouter.application-name:PredictiveEdge}") String applicationName,
-            StageOneIntelligenceEvidenceCollector intelligence, StageOneGoldenCopyFactory goldenCopies,
-            StageOneActivityStore store, LevelOneCommand command) {
+            @Value("${predictiveedge.ai.openrouter.application-name:PredictiveEdge}") String applicationName) {
         Duration timeout = Duration.ofSeconds(timeoutSeconds);
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
         var transport = new OpenRouterStructuredChatCompletionTransport(json, http, endpoint, timeout,
-                apiKey, applicationUrl, applicationName);
-        return new OllamaMarketScreenAnalysisAdapter(json, transport, model, outputTokens, contextTokens, Clock.systemUTC(),
-                intelligence, goldenCopies, store, command);
+                apiKey, applicationUrl, applicationName, true);
+        return new LevelOneModel(transport, model, outputTokens, contextTokens);
     }
 
     @Bean
@@ -202,7 +219,7 @@ public class ChartIntelligenceInfrastructureConfiguration {
         Duration timeout = Duration.ofSeconds(timeoutSeconds);
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
         var transport = new OpenRouterStructuredChatCompletionTransport(json, http, endpoint, timeout,
-                apiKey, applicationUrl, applicationName);
+                apiKey, applicationUrl, applicationName, false);
         return new OpenRouterAdvancedAnalysisAdapter(json, transport, model, outputTokens, Clock.systemUTC());
     }
 }
