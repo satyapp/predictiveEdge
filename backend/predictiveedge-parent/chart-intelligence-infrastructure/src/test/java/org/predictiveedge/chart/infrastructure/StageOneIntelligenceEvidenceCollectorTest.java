@@ -55,7 +55,19 @@ class StageOneIntelligenceEvidenceCollectorTest {
                 .isEqualTo("TRENDLYNE");
         assertThat(result.at("/stocks/0/evidence_by_domain/FUNDAMENTAL_ANALYSIS/0/payload/kind").asText())
                 .isEqualTo("FUNDAMENTAL_ANALYSIS");
-        assertThat(connector.calls).hasSize(EvidenceDomain.values().length);
+        assertThat(connector.calls).hasSize(fetchedDomainCount());
+    }
+
+    @Test
+    void neverRequestsMacroOrCorporateActionsFromAnySource() {
+        var connector = new RecordingConnector(0);
+        var result = new StageOneIntelligenceEvidenceCollector(connector, new ObjectMapper())
+                .collect(List.of("INFY", "TCS"), CUTOFF);
+
+        assertThat(connector.calls).doesNotContainKeys("INFY:MACRO_AND_ECONOMIC", "INFY:CORPORATE_ACTIONS",
+                "TCS:MACRO_AND_ECONOMIC", "TCS:CORPORATE_ACTIONS");
+        assertThat(result.at("/stocks/0/evidence_by_domain/MACRO_AND_ECONOMIC")).isEmpty();
+        assertThat(result.at("/stocks/0/evidence_by_domain/CORPORATE_ACTIONS")).isEmpty();
     }
 
     @Test
@@ -65,12 +77,13 @@ class StageOneIntelligenceEvidenceCollectorTest {
                 .collect(List.of("infy", "TCS", "INFY"), CUTOFF);
 
         assertThat(result.at("/stocks").findValuesAsText("symbol")).containsExactly("INFY", "TCS");
-        assertThat(connector.calls.values()).hasSize(2 * EvidenceDomain.values().length)
+        assertThat(connector.calls.values()).hasSize(2 * fetchedDomainCount())
                 .allMatch(count -> count.get() == 1);
         for (JsonNode stock : result.at("/stocks")) {
             assertThat(stock.at("/intelligence_modules")).hasSize(DecisionResourceType.values().length);
             for (EvidenceDomain domain : EvidenceDomain.values()) {
-                assertThat(stock.at("/evidence_by_domain/" + domain.name())).hasSize(1);
+                assertThat(stock.at("/evidence_by_domain/" + domain.name()))
+                        .hasSize(StageOneIntelligenceEvidenceCollector.NOT_FETCHED_FOR_INTRADAY.contains(domain) ? 0 : 1);
             }
         }
     }
@@ -91,9 +104,9 @@ class StageOneIntelligenceEvidenceCollectorTest {
                 .collect(List.of("INFY", "TCS"), CUTOFF, null, writer);
 
         assertThat(writer.begun).containsExactly(List.of("INFY", "TCS"));
-        assertThat(writer.writes).hasSize(2 * EvidenceDomain.values().length);
+        assertThat(writer.writes).hasSize(2 * fetchedDomainCount());
         assertThat(writer.writes.stream().map(write -> write.symbol() + ":" + write.domain()).distinct().count())
-                .isEqualTo(2L * EvidenceDomain.values().length);
+                .isEqualTo(2L * fetchedDomainCount());
         assertThat(result.at("/stocks")).hasSize(2);
     }
 
@@ -120,6 +133,10 @@ class StageOneIntelligenceEvidenceCollectorTest {
         assertThat(connector.calls).isEmpty();
     }
 
+    private static int fetchedDomainCount() {
+        return EvidenceDomain.values().length - StageOneIntelligenceEvidenceCollector.NOT_FETCHED_FOR_INTRADAY.size();
+    }
+
     @Test
     void rejectsAZeroWorkerGroup() {
         assertThatThrownBy(() -> new StageOneIntelligenceEvidenceCollector(new RecordingConnector(0),
@@ -140,7 +157,7 @@ class StageOneIntelligenceEvidenceCollectorTest {
         var start = store.selectionStarts.get(0);
         assertThat(start.stocks()).extracting(StageOneActivityStore.StockSelection::symbol)
                 .containsExactly("INFY", "TCS");
-        assertThat(store.evidence).hasSize(2 * EvidenceDomain.values().length);
+        assertThat(store.evidence).hasSize(2 * fetchedDomainCount());
         Map<String, UUID> recorded = writer.selectionIds();
         assertThat(store.evidence).allSatisfy(save -> {
             assertThat(store.selectionStarts.get(0).stocks())
@@ -149,7 +166,7 @@ class StageOneIntelligenceEvidenceCollectorTest {
         });
         assertThat(recorded).containsOnlyKeys("INFY", "TCS");
         assertThat(store.evidence.stream().map(StageOneActivityStore.EvidenceSave::domain).distinct().count())
-                .isEqualTo(EvidenceDomain.values().length);
+                .isEqualTo(fetchedDomainCount());
     }
 
     @Test

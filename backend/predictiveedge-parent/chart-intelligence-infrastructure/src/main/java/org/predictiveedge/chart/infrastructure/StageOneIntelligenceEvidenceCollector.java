@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -59,6 +60,14 @@ final class StageOneIntelligenceEvidenceCollector {
     static final int COLLATOR_THREADS = 2;
     /** Domains whose FYERS route is the candle history that the analysis already loads. */
     private static final Set<EvidenceDomain> REUSABLE_CANDLE_DOMAINS = Set.of(EvidenceDomain.MARKET_DATA);
+    /**
+     * Domains not requested for intraday analysis for now. They are not fetched, so no source is called for them; their
+     * stored evidence stays empty. Re-enable them here when they are needed again.
+     */
+    static final Set<EvidenceDomain> NOT_FETCHED_FOR_INTRADAY = Set.of(
+            EvidenceDomain.MACRO_AND_ECONOMIC, EvidenceDomain.CORPORATE_ACTIONS);
+    private static final List<EvidenceDomain> FETCHED_DOMAINS = Arrays.stream(EvidenceDomain.values())
+            .filter(domain -> !NOT_FETCHED_FOR_INTRADAY.contains(domain)).toList();
     /** Calendar days of daily candles requested for historical evidence (FYERS allows up to 366 per call). */
     static final int DAILY_HISTORY_DAYS = 90;
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
@@ -147,14 +156,14 @@ final class StageOneIntelligenceEvidenceCollector {
         Map<EvidenceDomain, ExecutorService> groups = new EnumMap<>(EvidenceDomain.class);
         ExecutorService collators = Executors.newFixedThreadPool(COLLATOR_THREADS, threads("stage1-collator"));
         try {
-            for (EvidenceDomain domain : EvidenceDomain.values()) {
+            for (EvidenceDomain domain : FETCHED_DOMAINS) {
                 groups.put(domain, Executors.newFixedThreadPool(workersPerDataType,
                         threads("stage1-fetch-" + domain.name())));
             }
             List<CompletableFuture<ObjectNode>> packages = new ArrayList<>();
             for (String symbol : symbols) {
                 Map<EvidenceDomain, CompletableFuture<Void>> writes = new EnumMap<>(EvidenceDomain.class);
-                for (EvidenceDomain domain : EvidenceDomain.values()) {
+                for (EvidenceDomain domain : FETCHED_DOMAINS) {
                     writes.put(domain, CompletableFuture.runAsync(
                             () -> fetchAndWrite(symbol, domain, cutoff, brokerContext, analysedSummaries, stage),
                             groups.get(domain)));
