@@ -86,6 +86,7 @@ export type LiveMarketScreenDataCopy = {
 export type LiveMarketScreenSearchResponse = {
   authority: 'BROKER_SCREEN_ONLY';
   dataCopy: LiveMarketScreenDataCopy;
+  searchId: string;
 };
 
 export async function analyzeMarketScreenCsv(input: {

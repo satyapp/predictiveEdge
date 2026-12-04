@@ -59,9 +59,11 @@ public class LiveStockDiscoveryController {
     @PostMapping("/ollama")
     public Response analyze(@AuthenticationPrincipal AuthenticatedIdentity identity,
             @Valid @RequestBody Request request) {
+        long started = System.nanoTime();
         var live = service.analyze(command(identity, request));
         var run = record(identity, request, live.dataCopy());
-        var stageOne = ollama.analyze(identity.user().id(), request.brokerAccountId(), live.deterministic(), run);
+        var stageOne = ollama.analyze(identity.user().id(), request.brokerAccountId(), live.deterministic(), run,
+                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         var response = new Response("PRELIMINARY_NOT_FINAL", live.dataCopy(), live.deterministic(),
                 stageOne.analysis(), stageOne.goldenCopy(), run.searchId());
         String mode = request.selectedSymbol().isBlank() ? "MARKET_SCREEN_FULL" : "CONSOLIDATED_LEVEL_ONE";

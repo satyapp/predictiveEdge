@@ -11,6 +11,21 @@ class OllamaMarketScreenAnalysisAdapterTest {
     private final ObjectMapper json = new ObjectMapper();
 
     @Test
+    void acceptsModelNoTradeWithoutATriggerOrWarnings() throws Exception {
+        var stock = json.readTree("""
+                {"symbol":"ITI","summary":"Setup was invalidated.",
+                 "recommendation":{"action":"NO_TRADE","entryTrigger":""},"warnings":[]}
+                """);
+
+        var candidate = OllamaMarketScreenAnalysisAdapter.toCandidateInterpretation(stock);
+
+        assertThat(candidate.stance()).isEqualTo("NO_TRADE");
+        assertThat(candidate.thesis()).isEqualTo("Setup was invalidated.");
+        assertThat(candidate.confirmation()).isEqualTo("No entry trigger was provided.");
+        assertThat(candidate.risk()).isNotBlank();
+    }
+
+    @Test
     void retainsDeterministicDirectionsAndNormalizesFyersSymbols() throws Exception {
         var content = json.readTree("""
                 {"candidates":[

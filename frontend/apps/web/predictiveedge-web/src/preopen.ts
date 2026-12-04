@@ -29,7 +29,7 @@ export type HistoricalSetupAnalysis = {
 
 export type OllamaCandidate = {
   symbol: string;
-  stance: 'LONG_WATCH' | 'SHORT_WATCH' | 'WAIT' | 'NO_TRADE' | 'INSUFFICIENT_EVIDENCE';
+  stance: 'LONG_WATCH' | 'SHORT_WATCH' | 'WAIT' | 'NO_TRADE' | 'INSUFFICIENT_EVIDENCE' | 'UNAVAILABLE';
   thesis: string;
   confirmation: string;
   risk: string;

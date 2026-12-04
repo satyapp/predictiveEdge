@@ -57,5 +57,8 @@ POST /api/chart-intelligence/v1/analysis-history/{runId}/advanced
 ```
 
 The run is loaded through the authenticated user's history, preventing a user from reviewing another user's golden
-copy. OpenRouter calls use strict JSON Schema output. `HTTP-Referer` and `X-Title` are sent only when their optional
+copy. Level 1 uses JSON object mode with the schema in the prompt for Claude Haiku 5.5. Other models start with
+strict JSON Schema output, with a same-model JSON object retry if OpenRouter rejects the strict schema or
+cannot route its parameters. The backend validates all Level 1 responses against the full schema.
+`HTTP-Referer` and `X-Title` are sent only when their optional
 configuration values are present.
