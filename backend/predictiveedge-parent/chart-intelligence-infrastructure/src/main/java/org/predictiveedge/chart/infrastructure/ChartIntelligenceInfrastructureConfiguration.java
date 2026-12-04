@@ -28,6 +28,7 @@ import org.predictiveedge.marketintelligence.application.MarketBarQueryPort;
 import org.predictiveedge.marketintelligence.application.PreOpenAuctionQueryPort;
 import org.predictiveedge.marketintelligence.application.PreOpenAuctionPublicationPort;
 import org.predictiveedge.intelligence.connector.IntelligenceDataConnector;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.beans.factory.annotation.Value;
@@ -39,8 +40,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public class ChartIntelligenceInfrastructureConfiguration {
     @Bean
     StageOneIntelligenceEvidenceCollector stageOneIntelligenceEvidenceCollector(
-            IntelligenceDataConnector connector, ObjectMapper json) {
-        return new StageOneIntelligenceEvidenceCollector(connector, json);
+            IntelligenceDataConnector connector, ObjectMapper json,
+            ObjectProvider<LiveMarketDataInstrumentResolver> instruments) {
+        // The @Primary resolver is FYERS, the source of the daily historical request.
+        return new StageOneIntelligenceEvidenceCollector(connector, json, instruments.getIfAvailable());
     }
 
     @Bean

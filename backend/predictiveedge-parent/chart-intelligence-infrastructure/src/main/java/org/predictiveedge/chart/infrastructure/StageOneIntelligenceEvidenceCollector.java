@@ -3,7 +3,11 @@ package org.predictiveedge.chart.infrastructure;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -22,7 +26,12 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.predictiveedge.chart.application.StageOneActivityStore;
 import org.predictiveedge.decision.domain.DecisionResourceType;
+import org.predictiveedge.broker.domain.Candle;
+import org.predictiveedge.broker.domain.CandleInterval;
+import org.predictiveedge.broker.domain.HistoricalDataRequest;
+import org.predictiveedge.broker.domain.Instrument;
 import org.predictiveedge.broker.spi.BrokerContext;
+import org.predictiveedge.broker.spi.LiveMarketDataInstrumentResolver;
 import org.predictiveedge.intelligence.connector.EvidenceDomain;
 import org.predictiveedge.intelligence.connector.EvidenceFetchStatus;
 import org.predictiveedge.intelligence.connector.EvidenceQuery;
@@ -49,12 +58,16 @@ final class StageOneIntelligenceEvidenceCollector {
     static final int DEFAULT_WORKERS_PER_DATA_TYPE = 2;
     static final int COLLATOR_THREADS = 2;
     /** Domains whose FYERS route is the candle history that the analysis already loads. */
-    private static final Set<EvidenceDomain> REUSABLE_CANDLE_DOMAINS =
-            Set.of(EvidenceDomain.MARKET_DATA, EvidenceDomain.HISTORICAL_AND_PREDICTIVE);
+    private static final Set<EvidenceDomain> REUSABLE_CANDLE_DOMAINS = Set.of(EvidenceDomain.MARKET_DATA);
+    /** Calendar days of daily candles requested for historical evidence (FYERS allows up to 366 per call). */
+    static final int DAILY_HISTORY_DAYS = 90;
+    private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
 
     private final IntelligenceDataConnector connector;
     private final ObjectMapper json;
     private final int workersPerDataType;
+    /** Resolves the FYERS symbol for a daily-candle request. Null leaves historical fetches without a request. */
+    private final LiveMarketDataInstrumentResolver instruments;
 
     StageOneIntelligenceEvidenceCollector(IntelligenceDataConnector connector, ObjectMapper json) {
         this(connector, json, DEFAULT_WORKERS_PER_DATA_TYPE);
@@ -62,10 +75,21 @@ final class StageOneIntelligenceEvidenceCollector {
 
     StageOneIntelligenceEvidenceCollector(IntelligenceDataConnector connector, ObjectMapper json,
             int workersPerDataType) {
+        this(connector, json, workersPerDataType, null);
+    }
+
+    StageOneIntelligenceEvidenceCollector(IntelligenceDataConnector connector, ObjectMapper json,
+            LiveMarketDataInstrumentResolver instruments) {
+        this(connector, json, DEFAULT_WORKERS_PER_DATA_TYPE, instruments);
+    }
+
+    StageOneIntelligenceEvidenceCollector(IntelligenceDataConnector connector, ObjectMapper json,
+            int workersPerDataType, LiveMarketDataInstrumentResolver instruments) {
         this.connector = Objects.requireNonNull(connector, "Intelligence data connector is required");
         this.json = Objects.requireNonNull(json, "Object mapper is required");
         if (workersPerDataType < 1) throw new IllegalArgumentException("At least one worker per data type is required");
         this.workersPerDataType = workersPerDataType;
+        this.instruments = instruments;
     }
 
     /**
@@ -151,8 +175,10 @@ final class StageOneIntelligenceEvidenceCollector {
         ArrayNode values = json.createArrayNode();
         List<ProviderEvidence> results = reusedCandleEvidence(domain, analysedSummaries.get(symbol), cutoff);
         if (results == null) {
+            HistoricalDataRequest history = domain == EvidenceDomain.HISTORICAL_AND_PREDICTIVE
+                    ? dailyHistoryRequest(symbol, cutoff, brokerContext) : null;
             results = connector.fetch(domain, new EvidenceQuery(symbol, query(domain, symbol), cutoff, brokerContext,
-                    null, Map.of()));
+                    history, Map.of()));
         }
         results.forEach(value -> values.add(provider(value)));
         stage.write(symbol, domain, values);
@@ -176,7 +202,7 @@ final class StageOneIntelligenceEvidenceCollector {
             EvidenceRoute route = routes.get(index);
             results.add(index == 0
                     ? new ProviderEvidence(domain, route.source(), route.role(), EvidenceFetchStatus.SUCCESS,
-                            fetchedAt, summary,
+                            fetchedAt, IntradaySessionSummary.sessionView(summary),
                             "Session summary built from this run's analysed candles; no extra FYERS call")
                     : new ProviderEvidence(domain, route.source(), route.role(), EvidenceFetchStatus.SKIPPED,
                             fetchedAt, null, "Not called: an earlier source returned usable evidence"));
@@ -237,6 +263,36 @@ final class StageOneIntelligenceEvidenceCollector {
         return stock;
     }
 
+    /** Daily candles for the last {@link #DAILY_HISTORY_DAYS} days up to the cutoff, from the FYERS instrument. */
+    private HistoricalDataRequest dailyHistoryRequest(String symbol, Instant cutoff, BrokerContext brokerContext) {
+        if (instruments == null || brokerContext == null) return null;
+        try {
+            var resolved = instruments.resolve(brokerContext, List.of(new Instrument("NSE", symbol))).getFirst();
+            return new HistoricalDataRequest(resolved.instrument(), resolved.providerInstrumentId(),
+                    CandleInterval.DAY, cutoff.minus(Duration.ofDays(DAILY_HISTORY_DAYS)), cutoff, false, false);
+        } catch (RuntimeException unresolved) {
+            // Without a resolved FYERS symbol the historical source is unavailable, and the plan falls through.
+            return null;
+        }
+    }
+
+    /** Compact daily view of candles: [market date, open, high, low, close, volume]. */
+    private ObjectNode dailyView(List<Candle> candles) {
+        ObjectNode view = json.createObjectNode();
+        view.put("bar_interval", "1D");
+        view.put("bar_format", "[market date, open, high, low, close, volume]");
+        view.put("completed_bars", candles.size());
+        ArrayNode bars = view.putArray("bars");
+        candles.stream().sorted(Comparator.comparing(Candle::timestamp)).forEach(candle -> bars.addArray()
+                .add(LocalDate.ofInstant(candle.timestamp(), MARKET_ZONE).toString())
+                .add(candle.open().setScale(2, RoundingMode.HALF_UP))
+                .add(candle.high().setScale(2, RoundingMode.HALF_UP))
+                .add(candle.low().setScale(2, RoundingMode.HALF_UP))
+                .add(candle.close().setScale(2, RoundingMode.HALF_UP))
+                .add(candle.volume()));
+        return view;
+    }
+
     private ObjectNode provider(ProviderEvidence value) {
         ObjectNode evidence = json.createObjectNode();
         evidence.put("domain", value.domain().name());
@@ -245,7 +301,10 @@ final class StageOneIntelligenceEvidenceCollector {
         evidence.put("status", value.status().name());
         evidence.put("fetched_at", value.fetchedAt().toString());
         if (value.payload() == null) evidence.putNull("payload");
-        else evidence.set("payload", json.valueToTree(value.payload()));
+        else if (value.payload() instanceof List<?> rows && !rows.isEmpty() && rows.getFirst() instanceof Candle) {
+            List<Candle> candles = rows.stream().map(Candle.class::cast).toList();
+            evidence.set("payload", dailyView(candles));
+        } else evidence.set("payload", json.valueToTree(value.payload()));
         evidence.put("detail", value.detail());
         return evidence;
     }

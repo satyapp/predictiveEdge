@@ -175,18 +175,18 @@ class StageOneIntelligenceEvidenceCollectorTest {
         var result = new StageOneIntelligenceEvidenceCollector(connector, json)
                 .collect(List.of("INFY", "TCS"), CUTOFF, null, new InMemoryEvidenceStage(), Map.of("INFY", summary));
 
-        assertThat(connector.calls).doesNotContainKeys("INFY:MARKET_DATA", "INFY:HISTORICAL_AND_PREDICTIVE");
-        assertThat(connector.calls).containsKeys("TCS:MARKET_DATA", "TCS:HISTORICAL_AND_PREDICTIVE");
+        // Market data is reused from the analysed candles; historical evidence always gets its own daily request.
+        assertThat(connector.calls).doesNotContainKeys("INFY:MARKET_DATA");
+        assertThat(connector.calls).containsKeys("INFY:HISTORICAL_AND_PREDICTIVE", "TCS:MARKET_DATA",
+                "TCS:HISTORICAL_AND_PREDICTIVE");
         assertThat(result.at("/stocks/0/symbol").asText()).isEqualTo("INFY");
-        for (String domain : List.of("MARKET_DATA", "HISTORICAL_AND_PREDICTIVE")) {
-            JsonNode rows = result.at("/stocks/0/evidence_by_domain/" + domain);
-            assertThat(rows.get(0).path("source").asText()).isEqualTo("FYERS");
-            assertThat(rows.get(0).path("status").asText()).isEqualTo("SUCCESS");
-            assertThat(rows.get(0).at("/payload/completed_bars").asInt()).isEqualTo(1);
-            assertThat(rows.get(0).at("/payload/bars")).hasSize(1);
-            assertThat(rows.findValuesAsText("status")).first().isEqualTo("SUCCESS");
-            assertThat(rows.findValuesAsText("status").subList(1, rows.size())).containsOnly("SKIPPED");
-        }
+        JsonNode market = result.at("/stocks/0/evidence_by_domain/MARKET_DATA");
+        assertThat(market.get(0).path("source").asText()).isEqualTo("FYERS");
+        assertThat(market.get(0).path("status").asText()).isEqualTo("SUCCESS");
+        assertThat(market.get(0).at("/payload/completed_bars").asInt()).isEqualTo(1);
+        assertThat(market.get(0).at("/payload/bars")).hasSize(1);
+        assertThat(market.findValuesAsText("status")).first().isEqualTo("SUCCESS");
+        assertThat(market.findValuesAsText("status").subList(1, market.size())).containsOnly("SKIPPED");
         assertThat(result.at("/stocks/1/evidence_by_domain/MARKET_DATA/0/source").asText()).isEqualTo("TRENDLYNE");
     }
 
