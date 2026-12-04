@@ -43,6 +43,29 @@ class LevelOneCommandTest {
     }
 
     @Test
+    void sendsEnrichedNewsInsteadOfTheRawMcpEnvelope() throws Exception {
+        var transport = new FixtureTransport(false);
+        var evidence = evidence();
+        var domain = (ObjectNode) evidence.at("/stocks/0/evidence_by_domain");
+        String raw = """
+                {"news":[{"postId":901,"NSEcode":"DEMO","pubDate":"2026-12-03 09:45:00",
+                "source":"BSE India","title":"Demo wins major order",
+                "description":"<p>Demo won an order worth ₹500 crore.</p>","currentPrice":100,"dayChangeP":2}]}
+                """;
+        domain.putArray("NEWS_AND_SENTIMENT").addObject().put("source", "TRENDLYNE").put("status", "SUCCESS")
+                .put("fetched_at", cutoff.toString()).put("detail", "").putObject("payload")
+                .putObject("structuredContent").put("result", raw);
+
+        command.analyze(screen(), evidence, Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        var payload = transport.request.at("/stockCandidates/0/evidence/newsAndSentiment/0/payload");
+        assertThat(payload.path("schemaVersion").asText()).isEqualTo("news-intelligence-v1");
+        assertThat(payload.path("qualifiedEvents")).hasSize(1);
+        assertThat(payload.toString()).doesNotContain("structuredContent", "currentPrice", "description");
+    }
+
+    @Test
     void rejectsInventedEvidenceReferences() {
         var transport = new FixtureTransport(true);
         assertThatThrownBy(() -> command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"),

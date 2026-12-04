@@ -60,6 +60,7 @@ final class LevelOneCommand {
     private final ObjectNode responseSchema;
     private final Schema requestValidator;
     private final Schema responseValidator;
+    private final NewsAndSentimentEnricher newsEnricher;
 
     LevelOneCommand(ObjectMapper json, String systemPromptOverride) {
         this(json, systemPromptOverride, "");
@@ -73,6 +74,7 @@ final class LevelOneCommand {
         if (systemPrompt.isBlank()) throw new IllegalStateException("Level 1 system prompt is empty");
         promptFingerprint = StageOneGoldenCopyFactory.sha256(systemPrompt);
         responseSchema = resource("response-schema.json");
+        newsEnricher = new NewsAndSentimentEnricher(json);
         var registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
         var requestSchema = resource("request-schema.json");
         var strategySchema = registry.getSchema(requestSchema.at("/properties/strategyConfiguration"));
@@ -284,6 +286,10 @@ final class LevelOneCommand {
                         && row.path("detail").asText().startsWith("Session summary built from this run");
                 Instant observedAt = observedAt(payload);
                 Instant retrievedAt = Instant.parse(row.path("fetched_at").asText());
+                if (domain == EvidenceDomain.NEWS_AND_SENTIMENT) {
+                    payload = newsEnricher.enrich(payload, provider, symbol, cutoff, retrievedAt);
+                    observedAt = latestNewsTimestamp(payload);
+                }
                 if (!reusedHistory && !withinCutoff(key, observedAt, retrievedAt, cutoff, realTime))
                     continue;
                 boolean marketScope = "NSE".equals(provider)
@@ -310,6 +316,19 @@ final class LevelOneCommand {
                     "Deterministic technical assessment as of the cutoff").put("evidenceId", "E" + nextId[0]++));
         }
         return candidate;
+    }
+
+    private static Instant latestNewsTimestamp(JsonNode payload) {
+        Instant latest = null;
+        for (String bucket : java.util.List.of("qualifiedEvents", "pendingEvents")) {
+            for (JsonNode event : payload.path(bucket)) {
+                try {
+                    Instant publishedAt = Instant.parse(event.path("publishedAt").asText());
+                    if (latest == null || publishedAt.isAfter(latest)) latest = publishedAt;
+                } catch (java.time.format.DateTimeParseException ignored) { }
+            }
+        }
+        return latest;
     }
 
     private static Instant observedAt(JsonNode payload) {
