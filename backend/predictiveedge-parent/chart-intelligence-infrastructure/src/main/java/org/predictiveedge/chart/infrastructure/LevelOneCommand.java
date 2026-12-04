@@ -30,9 +30,9 @@ import org.predictiveedge.chart.application.StockAnalysisViews.Failure;
 import org.predictiveedge.chart.application.StockAnalysisViews.FailureStage;
 import org.predictiveedge.intelligence.connector.EvidenceDomain;
 
-/** Builds, validates and evaluates the v1.2 provider-independent Level 1 command. */
+/** Builds, validates and evaluates the v1.3 provider-independent Level 1 command. */
 final class LevelOneCommand {
-    private static final String RESOURCES = "/prompts/level1/v1.2/";
+    private static final String RESOURCES = "/prompts/level1/v1.3/";
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
     private static final int MAX_BATCH_SIZE = 5;
     private static final int REQUEST_OVERHEAD = 256;
