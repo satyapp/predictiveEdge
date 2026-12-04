@@ -1,0 +1,50 @@
+{
+  "promptVersion": "1.3.0",
+  "schemaVersion": "1.3.0",
+  "strategyConfiguration": {
+    "enabledStrategies": [
+      {
+        "strategyId": "SUPPORT_RESISTANCE",
+        "priority": 1,
+        "instructions": "Check price structure, tested support and resistance, breakout or rejection, volume confirmation and invalidation."
+      },
+      {
+        "strategyId": "PREVIOUS_DAY_HIGH_LOW",
+        "priority": 2,
+        "instructions": "Use verified prior-session high and low. Check whether price accepts the break or reverses back into the range."
+      },
+      {
+        "strategyId": "VWAP_BREAKOUT",
+        "priority": 3,
+        "instructions": "Use supplied session VWAP. Check reclaim or breakdown, sustained confirmation and invalidation."
+      }
+    ],
+    "preferMultipleIndependentConfirmations": true,
+    "rejectMateriallyConflictingSignals": true
+  },
+  "riskConfiguration": {
+    "totalCapital": null,
+    "riskPerTradePercent": 0.5,
+    "minimumRewardRiskRatio": 2,
+    "maximumRiskPerTrade": null,
+    "minimumSetupScore": 75,
+    "includeTradingCosts": true,
+    "estimatedRoundTripCostBps": null,
+    "allowExtendedEntry": false,
+    "allowNoTrade": true
+  },
+  "selectionConfiguration": {
+    "maximumRecommendationsPerCategory": 2,
+    "maximumConsolidatedRecommendations": 5,
+    "allowFewerRecommendations": true
+  },
+  "scoringConfiguration": {
+    "technicalStructure": 25,
+    "strategyConfirmation": 20,
+    "rewardRiskQuality": 20,
+    "volumeAndLiquidity": 15,
+    "marketAndSectorAlignment": 10,
+    "newsAndCatalysts": 5,
+    "dataQuality": 5
+  }
+}

@@ -19,9 +19,17 @@ import org.predictiveedge.chart.domain.MarketScreenTechnicalAssessment;
 import org.predictiveedge.chart.domain.MarketScreenType;
 
 class LevelOneCommandTest {
+    private static final String TEST_PROMPT = testPrompt();
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
-    private final LevelOneCommand command = new LevelOneCommand(json, " \n");
+    private final LevelOneCommand command = new LevelOneCommand(json, TEST_PROMPT);
     private final Instant cutoff = Instant.parse("2026-12-03T05:00:00Z");
+
+    @Test
+    void refusesToStartWithoutAConfiguredSystemPrompt() {
+        assertThatThrownBy(() -> new LevelOneCommand(json, " \n"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("PE_AI_LEVEL1_SYSTEM_PROMPT");
+    }
 
     @Test
     void sendsVersionedJsonAndPreventsModelFromBypassingRewardRisk() throws Exception {
@@ -186,7 +194,7 @@ class LevelOneCommandTest {
                 [{"strategyId":"OPENING_RANGE_BREAKOUT","priority":1,"instructions":"Check the supplied opening range."}]
                 """;
         var transport = new FixtureTransport(false);
-        var result = new LevelOneCommand(json, "", strategies).analyze(screen(), evidence(),
+        var result = new LevelOneCommand(json, TEST_PROMPT, strategies).analyze(screen(), evidence(),
                 Map.of("DEMO", "LONG_WATCH"), false, transport, "test-model", 4096, 65536);
         assertThat(transport.request.at("/strategyConfiguration/enabledStrategies")).isEqualTo(json.readTree(strategies));
         assertThat(transport.schema.at(
@@ -201,9 +209,9 @@ class LevelOneCommandTest {
         String strategy = """
                 {"strategyId":"TEST","priority":1,"instructions":"Use supplied evidence."}
                 """;
-        assertThatThrownBy(() -> new LevelOneCommand(json, "", "[" + strategy + "," + strategy + "]"))
+        assertThatThrownBy(() -> new LevelOneCommand(json, TEST_PROMPT, "[" + strategy + "," + strategy + "]"))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("unique");
-        assertThatThrownBy(() -> new LevelOneCommand(json, "", "[]"))
+        assertThatThrownBy(() -> new LevelOneCommand(json, TEST_PROMPT, "[]"))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("at least one strategy");
     }
 
@@ -348,6 +356,14 @@ class LevelOneCommandTest {
             } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
                 throw new AssertionError(failure);
             }
+        }
+    }
+
+    private static String testPrompt() {
+        try (var stream = LevelOneCommandTest.class.getResourceAsStream("/prompts/level1/test-system-prompt.txt")) {
+            return new String(java.util.Objects.requireNonNull(stream).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
         }
     }
 }
