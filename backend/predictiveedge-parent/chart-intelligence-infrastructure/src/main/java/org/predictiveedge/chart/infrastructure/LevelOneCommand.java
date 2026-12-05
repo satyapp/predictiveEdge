@@ -174,7 +174,7 @@ final class LevelOneCommand {
         for (var entry : stances.entrySet()) {
             String symbol = entry.getKey();
             var analysis = analyses.get(symbol);
-            var candidate = candidate(base, symbol, entry.getValue(), stocks.get(symbol), analysis,
+            var candidate = candidate(base, symbol, stocks.get(symbol), analysis,
                     cutoff, realTime, nextEvidenceId, shared);
             if ("INSUFFICIENT_EVIDENCE".equals(entry.getValue())) {
                 excludedCandidates.add(candidate);
@@ -275,11 +275,10 @@ final class LevelOneCommand {
         return base;
     }
 
-    private ObjectNode candidate(ObjectNode base, String symbol, String stance, JsonNode stock,
+    private ObjectNode candidate(ObjectNode base, String symbol, JsonNode stock,
             MarketScreenHistoricalAnalysisService.InstrumentAnalysis analysis, Instant cutoff,
             boolean realTime, int[] nextId, Map<JsonNode, ObjectNode> shared) {
-        var candidate = json.createObjectNode().put("symbol", symbol).put("exchange", "NSE")
-                .put("requiredStance", stance);
+        var candidate = json.createObjectNode().put("symbol", symbol).put("exchange", "NSE");
         candidate.set("qualifiedScreenerCategories", base.path("analysisConfiguration").get("selectedScreeners"));
         var sharedRefs = candidate.putArray("sharedEvidenceRefs");
         var evidence = candidate.putObject("evidence");
@@ -475,7 +474,7 @@ final class LevelOneCommand {
             validateCoverage(item, input, request.path("sharedEvidence"));
             var result = (ObjectNode) item;
             result.set("qualifiedScreenerCategories", input.get("qualifiedScreenerCategories"));
-            applyRisk(result, input.path("requiredStance").asText(), request.path("analysisConfiguration"));
+            applyRisk(result, request.path("analysisConfiguration"));
             markEvidenceCoverage(result);
             validated.put(symbol, result);
         }
@@ -558,7 +557,7 @@ final class LevelOneCommand {
         }
     }
 
-    private void applyRisk(ObjectNode stock, String stance, JsonNode configuration) {
+    private void applyRisk(ObjectNode stock, JsonNode configuration) {
         var trade = (ObjectNode) stock.get("recommendation");
         String action = trade.path("action").asText();
         var risk = template.path("riskConfiguration");
@@ -588,8 +587,7 @@ final class LevelOneCommand {
         boolean buy = "BUY".equals(action);
         String direction = buy ? "LONG" : "SHORT";
         var signals = stock.path("signalAssessment");
-        if (!(buy ? "LONG_WATCH" : "SHORT_WATCH").equals(stance)
-                || !direction.equals(trade.path("direction").asText())
+        if (!direction.equals(trade.path("direction").asText())
                 || signals.path("materialConflict").asBoolean() || !signals.path("liquidityAdequate").asBoolean()
                 || trade.path("entryTrigger").asText().isBlank() || !qualifiedStrategy(stock, trade, direction)) {
             reject(stock, trade, "NO_TRADE", "Setup failed direction, strategy, conflict or liquidity checks.");

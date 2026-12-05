@@ -205,9 +205,6 @@
             "type": "string",
             "enum": ["NSE"]
           },
-          "requiredStance": {
-            "type": "string"
-          },
           "qualifiedScreenerCategories": {
             "type": "array",
             "items": {
@@ -293,7 +290,7 @@
             }
           }
         },
-        "required": ["symbol", "exchange", "requiredStance", "qualifiedScreenerCategories", "sharedEvidenceRefs", "evidence"]
+        "required": ["symbol", "exchange", "qualifiedScreenerCategories", "sharedEvidenceRefs", "evidence"]
       }
     },
     "sharedEvidence": {
