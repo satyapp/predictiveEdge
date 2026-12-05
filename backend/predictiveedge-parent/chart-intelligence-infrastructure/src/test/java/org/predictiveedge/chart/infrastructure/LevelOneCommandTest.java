@@ -95,6 +95,21 @@ class LevelOneCommandTest {
     }
 
     @Test
+    void analysesWithoutTechnicalEvidenceAndMarksTheRecommendationPartial() throws Exception {
+        var input = evidence();
+        ((ObjectNode) input.path("stocks").path(0).path("evidence_by_domain")).remove("TECHNICAL_ANALYSIS");
+        var transport = new FixtureTransport(false);
+        var result = command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        assertThat(result.invoked()).isTrue();
+        var stock = result.analysis().path("stockAnalyses").path(0);
+        assertThat(stock.path("evidenceAssessment").path("technicalAnalysis").path("status").asText())
+                .isEqualTo("MISSING");
+        assertThat(stock.path("recommendation").path("evidenceCoverage").asText()).isEqualTo("PARTIAL");
+    }
+
+    @Test
     void sendsOnlyEvidenceTypesThatHaveRowsAndNoEmptyArrays() throws Exception {
         var transport = new FixtureTransport(false);
         var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,

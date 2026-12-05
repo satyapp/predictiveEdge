@@ -10,11 +10,15 @@
     },
     "schemaVersion": {
       "type": "string",
-      "enum": ["1.3.0"]
+      "enum": [
+        "1.3.0"
+      ]
     },
     "analysisLevel": {
       "type": "string",
-      "enum": ["LEVEL_1"]
+      "enum": [
+        "LEVEL_1"
+      ]
     },
     "marketAssessment": {
       "type": "object",
@@ -22,13 +26,21 @@
       "properties": {
         "marketTrend": {
           "type": "string",
-          "enum": ["BULLISH", "BEARISH", "MIXED", "NO_SETUP"]
+          "enum": [
+            "BULLISH",
+            "BEARISH",
+            "MIXED",
+            "NO_SETUP"
+          ]
         },
         "summary": {
           "type": "string"
         }
       },
-      "required": ["marketTrend", "summary"]
+      "required": [
+        "marketTrend",
+        "summary"
+      ]
     },
     "stockAnalyses": {
       "type": "array",
@@ -62,7 +74,11 @@
                 },
                 "direction": {
                   "type": "string",
-                  "enum": ["LONG", "SHORT", "NEUTRAL"]
+                  "enum": [
+                    "LONG",
+                    "SHORT",
+                    "NEUTRAL"
+                  ]
                 },
                 "score": {
                   "$ref": "#/$defs/score"
@@ -92,7 +108,18 @@
                   "type": "string"
                 }
               },
-              "required": ["strategyId", "qualified", "direction", "score", "entryTrigger", "confirmation", "invalidation", "evidenceRefs", "conflicts", "falseBreakoutRisk"]
+              "required": [
+                "strategyId",
+                "qualified",
+                "direction",
+                "score",
+                "entryTrigger",
+                "confirmation",
+                "invalidation",
+                "evidenceRefs",
+                "conflicts",
+                "falseBreakoutRisk"
+              ]
             }
           },
           "signalAssessment": {
@@ -112,7 +139,12 @@
                 "type": "string"
               }
             },
-            "required": ["materialConflict", "extendedEntry", "liquidityAdequate", "summary"]
+            "required": [
+              "materialConflict",
+              "extendedEntry",
+              "liquidityAdequate",
+              "summary"
+            ]
           },
           "recommendation": {
             "type": "object",
@@ -120,52 +152,107 @@
             "properties": {
               "action": {
                 "type": "string",
-                "enum": ["BUY", "SELL", "WAIT", "NO_TRADE", "INSUFFICIENT_DATA"]
+                "enum": [
+                  "BUY",
+                  "SELL",
+                  "WAIT",
+                  "NO_TRADE",
+                  "INSUFFICIENT_DATA"
+                ]
               },
               "direction": {
                 "type": "string",
-                "enum": ["LONG", "SHORT", "NEUTRAL"]
+                "enum": [
+                  "LONG",
+                  "SHORT",
+                  "NEUTRAL"
+                ]
               },
               "primaryStrategy": {
-                "type": ["string", "null"]
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "entryPrice": {
-                "type": ["number", "null"]
+                "type": [
+                  "number",
+                  "null"
+                ]
               },
               "entryRange": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
                   "minimum": {
-                    "type": ["number", "null"]
+                    "type": [
+                      "number",
+                      "null"
+                    ]
                   },
                   "maximum": {
-                    "type": ["number", "null"]
+                    "type": [
+                      "number",
+                      "null"
+                    ]
                   }
                 },
-                "required": ["minimum", "maximum"]
+                "required": [
+                  "minimum",
+                  "maximum"
+                ]
               },
               "entryTrigger": {
                 "type": "string"
               },
               "stopLoss": {
-                "type": ["number", "null"]
+                "type": [
+                  "number",
+                  "null"
+                ]
               },
               "target1": {
-                "type": ["number", "null"]
+                "type": [
+                  "number",
+                  "null"
+                ]
               },
               "target2": {
-                "type": ["number", "null"]
+                "type": [
+                  "number",
+                  "null"
+                ]
               },
               "holdingPeriod": {
                 "type": "string",
-                "enum": ["INTRADAY"]
+                "enum": [
+                  "INTRADAY"
+                ]
               },
               "invalidationCondition": {
                 "type": "string"
+              },
+              "evidenceCoverage": {
+                "type": "string",
+                "enum": [
+                  "COMPLETE",
+                  "PARTIAL"
+                ]
               }
             },
-            "required": ["action", "direction", "primaryStrategy", "entryPrice", "entryRange", "entryTrigger", "stopLoss", "target1", "target2", "holdingPeriod", "invalidationCondition"]
+            "required": [
+              "action",
+              "direction",
+              "primaryStrategy",
+              "entryPrice",
+              "entryRange",
+              "entryTrigger",
+              "stopLoss",
+              "target1",
+              "target2",
+              "holdingPeriod",
+              "invalidationCondition"
+            ]
           },
           "scoreBreakdown": {
             "type": "object",
@@ -193,7 +280,15 @@
                 "$ref": "#/$defs/score"
               }
             },
-            "required": ["technicalStructure", "strategyConfirmation", "rewardRiskQuality", "volumeAndLiquidity", "marketAndSectorAlignment", "newsAndCatalysts", "dataQuality"]
+            "required": [
+              "technicalStructure",
+              "strategyConfirmation",
+              "rewardRiskQuality",
+              "volumeAndLiquidity",
+              "marketAndSectorAlignment",
+              "newsAndCatalysts",
+              "dataQuality"
+            ]
           },
           "evidenceAssessment": {
             "type": "object",
@@ -242,7 +337,17 @@
             }
           }
         },
-        "required": ["symbol", "summary", "warnings", "strategyEvaluations", "signalAssessment", "recommendation", "scoreBreakdown", "evidenceAssessment", "level2ReviewItems"]
+        "required": [
+          "symbol",
+          "summary",
+          "warnings",
+          "strategyEvaluations",
+          "signalAssessment",
+          "recommendation",
+          "scoreBreakdown",
+          "evidenceAssessment",
+          "level2ReviewItems"
+        ]
       }
     },
     "warnings": {
@@ -252,7 +357,15 @@
       }
     }
   },
-  "required": ["requestId", "snapshotId", "schemaVersion", "analysisLevel", "marketAssessment", "stockAnalyses", "warnings"],
+  "required": [
+    "requestId",
+    "snapshotId",
+    "schemaVersion",
+    "analysisLevel",
+    "marketAssessment",
+    "stockAnalyses",
+    "warnings"
+  ],
   "$defs": {
     "score": {
       "type": "number",
@@ -265,15 +378,36 @@
       "properties": {
         "status": {
           "type": "string",
-          "enum": ["ANALYZED", "PARTIAL", "MISSING", "STALE", "INVALID", "NOT_APPLICABLE", "CONFLICTING"]
+          "enum": [
+            "ANALYZED",
+            "PARTIAL",
+            "MISSING",
+            "STALE",
+            "INVALID",
+            "NOT_APPLICABLE",
+            "CONFLICTING"
+          ]
         },
         "signal": {
           "type": "string",
-          "enum": ["BULLISH", "BEARISH", "POSITIVE", "NEGATIVE", "NEUTRAL", "MIXED", "UNKNOWN"]
+          "enum": [
+            "BULLISH",
+            "BEARISH",
+            "POSITIVE",
+            "NEGATIVE",
+            "NEUTRAL",
+            "MIXED",
+            "UNKNOWN"
+          ]
         },
         "impact": {
           "type": "string",
-          "enum": ["HIGH", "MEDIUM", "LOW", "UNKNOWN"]
+          "enum": [
+            "HIGH",
+            "MEDIUM",
+            "LOW",
+            "UNKNOWN"
+          ]
         },
         "summary": {
           "type": "string"
@@ -285,7 +419,13 @@
           }
         }
       },
-      "required": ["status", "signal", "impact", "summary", "evidenceRefs"]
+      "required": [
+        "status",
+        "signal",
+        "impact",
+        "summary",
+        "evidenceRefs"
+      ]
     }
   }
 }
