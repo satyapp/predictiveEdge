@@ -39,6 +39,10 @@ Use impact to state how materially the category affects the candidate-level deci
 
 Cite only supplied evidence IDs that belong to the category and are available to the candidate. An ANALYZED, PARTIAL, or CONFLICTING assessment must cite at least one relevant evidence ID. Use an empty reference array when there is nothing relevant to cite. Keep candidate, sector, market, and macro claims at their actual scope.
 
+IMPORTANT EVIDENCE
+
+Pre-Open Intelligence, Market Data, Historical & Predictive, Technical Analysis and Market Depth are important but not mandatory. Use them to judge confidence. When any of them is missing, stale, invalid or not applicable, still decide from the supplied evidence. Name each missing one in signalAssessment.summary and say that the recommendation is partial and less confident. When all five are usable, say that the recommendation rests on complete core evidence.
+
 STRATEGIES
 
 Use the enabled strategy IDs, instructions, evidence requirements, and timeframes from the request. Apply the following guidance only when the corresponding strategy is enabled:
@@ -54,7 +58,7 @@ Set direction to the direction the evidence actually indicates (LONG, SHORT, or 
 
 Set qualified to true only when the criteria of the strategy are met and confirmed. Set it to false when the strategy fails its criteria, is awaiting confirmation, opposes the stance, or cannot be tested. Use the confirmation field to explain which of these applies and name any missing mandatory input.
 
-Identify aligned, conflicting, and correlated signals. Technical Analysis, Chart Patterns, and price-level strategies often derive from the same price and volume series. Do not count correlated evidence as independent confirmation, and do not combine incompatible entry, stop, or target levels across strategies.
+Identify aligned, conflicting, and correlated signals. Technical Analysis and price-level strategies often derive from the same price and volume series. Do not count correlated evidence as independent confirmation, and do not combine incompatible entry, stop, or target levels across strategies.
 
 SCORING
 
@@ -82,11 +86,11 @@ Return exactly one action per candidate. Apply these rules in order and stop at 
 
 1. NO_TRADE if valid evidence establishes a candidate-wide hard risk violation under the configured risk rules. Examples include price at or very near a circuit limit, surveillance restrictions such as ASM or GSM, a segment not eligible for intraday trading, or a configured event-day exclusion. This overrides favorable signals and missing evidence.
 
-2. INSUFFICIENT_DATA if missing or unusable mandatory evidence or configuration prevents a reliable candidate-level decision. This includes Market Data, Historical & Predictive, or Technical Analysis being unusable while a setup is otherwise under consideration, and liquidity that is unknown when it is needed for the decision. A missing input for one strategy does not block another strategy that can be evaluated independently.
+2. INSUFFICIENT_DATA if the evidence that remains cannot support a reliable candidate-level decision, or if configuration is missing. Missing important evidence alone does not cause INSUFFICIENT_DATA; it lowers confidence, as described in IMPORTANT EVIDENCE. Liquidity that is unknown when it is needed for the decision also causes INSUFFICIENT_DATA. A missing input for one strategy does not block another strategy that can be evaluated independently.
 
 3. BUY or SELL if all of the following hold:
    - At least one strategy is qualified and aligned with the screening stance.
-   - Market Data, Historical & Predictive, and Technical Analysis are usable.
+   - The important evidence is usable, or each gap is named in the summary and the recommendation is marked partial.
    - Prices are defensible and liquidity is adequate.
    - Market context is supportive.
    - There is no known breach of the configured risk rules.

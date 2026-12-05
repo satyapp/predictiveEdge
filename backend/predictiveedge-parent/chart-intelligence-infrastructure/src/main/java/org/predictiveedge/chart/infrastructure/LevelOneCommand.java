@@ -37,7 +37,12 @@ final class LevelOneCommand {
     private static final int MAX_BATCH_SIZE = 5;
     private static final int REQUEST_OVERHEAD = 256;
     private static final Set<String> UNKNOWN_STATUSES = Set.of("MISSING", "STALE", "INVALID", "NOT_APPLICABLE");
-    private static final Set<String> CRITICAL = Set.of("marketData", "historicalAndPredictive", "technicalAnalysis");
+    /**
+     * Important but not mandatory. A candidate is still analysed when these are missing; the recommendation is then
+     * marked PARTIAL. Only ANALYZED or CONFLICTING for all of them makes the coverage COMPLETE.
+     */
+    private static final Set<String> IMPORTANT_EVIDENCE = Set.of("preOpen", "marketData",
+            "historicalAndPredictive", "technicalAnalysis", "marketDepth");
     /**
      * Domains withheld from the AI for now because they do not help intraday analysis. Their assessments are still
      * required in every response and must be MISSING, STALE, INVALID or NOT_APPLICABLE with signal UNKNOWN.
@@ -171,18 +176,17 @@ final class LevelOneCommand {
             var analysis = analyses.get(symbol);
             var candidate = candidate(base, symbol, entry.getValue(), stocks.get(symbol), analysis,
                     cutoff, realTime, nextEvidenceId, shared);
-            var missing = CRITICAL.stream().filter(key -> candidate.path("evidence").path(key).isEmpty())
-                    .sorted().toList();
             if ("INSUFFICIENT_EVIDENCE".equals(entry.getValue())) {
                 excludedCandidates.add(candidate);
                 String reason = analysis == null || analysis.assessment().reasons().isEmpty()
                         ? "No usable historical technical assessment was available."
                         : String.join(" ", analysis.assessment().reasons());
                 bySymbol.put(symbol, excluded(candidate, reason, FailureStage.EVIDENCE, "TECHNICAL_EVIDENCE_MISSING"));
-            } else if (!missing.isEmpty()) {
+            } else if (IMPORTANT_EVIDENCE.stream().allMatch(key -> candidate.path("evidence").path(key).isEmpty())) {
+                // Nothing to analyse: no important evidence at all, so the model is not called.
                 excludedCandidates.add(candidate);
-                bySymbol.put(symbol, excluded(candidate, "Missing usable Level 1 evidence: "
-                        + String.join(", ", missing) + ".", FailureStage.EVIDENCE, "CRITICAL_EVIDENCE_MISSING"));
+                bySymbol.put(symbol, excluded(candidate, "No important Level 1 evidence was supplied.",
+                        FailureStage.EVIDENCE, "IMPORTANT_EVIDENCE_MISSING"));
             } else {
                 candidates.add(candidate);
             }
@@ -320,6 +324,16 @@ final class LevelOneCommand {
         // Only evidence from broker and external providers is sent to the AI. Our own screener observation and
         // technical assessment are not, so the AI sees the same inputs the screener used only through provider data.
         return candidate;
+    }
+
+    /** Marks the recommendation PARTIAL when any important evidence is not ANALYZED or CONFLICTING. */
+    private static void markEvidenceCoverage(ObjectNode stock) {
+        boolean complete = IMPORTANT_EVIDENCE.stream().allMatch(key -> {
+            String status = stock.path("evidenceAssessment").path(key).path("status").asText();
+            return "ANALYZED".equals(status) || "CONFLICTING".equals(status);
+        });
+        if (stock.path("recommendation").isObject())
+            ((ObjectNode) stock.path("recommendation")).put("evidenceCoverage", complete ? "COMPLETE" : "PARTIAL");
     }
 
     private static Instant latestNewsTimestamp(JsonNode payload) {
@@ -462,6 +476,7 @@ final class LevelOneCommand {
             var result = (ObjectNode) item;
             result.set("qualifiedScreenerCategories", input.get("qualifiedScreenerCategories"));
             applyRisk(result, input.path("requiredStance").asText(), request.path("analysisConfiguration"));
+            markEvidenceCoverage(result);
             validated.put(symbol, result);
         }
         if (!expected.isEmpty()) throw new IllegalStateException("Level 1 omitted one or more candidates");
@@ -572,11 +587,6 @@ final class LevelOneCommand {
         }
         boolean buy = "BUY".equals(action);
         String direction = buy ? "LONG" : "SHORT";
-        if (CRITICAL.stream().anyMatch(key -> UNKNOWN_STATUSES.contains(
-                stock.path("evidenceAssessment").path(key).path("status").asText()))) {
-            reject(stock, trade, "INSUFFICIENT_DATA", "Critical evidence failed coverage checks.");
-            return;
-        }
         var signals = stock.path("signalAssessment");
         if (!(buy ? "LONG_WATCH" : "SHORT_WATCH").equals(stance)
                 || !direction.equals(trade.path("direction").asText())
