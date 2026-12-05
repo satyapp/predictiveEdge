@@ -282,11 +282,11 @@ class LevelOneCommandTest {
         var root = json.createObjectNode();
         var domains = root.putArray("stocks").addObject().put("symbol", "DEMO").putObject("evidence_by_domain");
         domains.putArray("MARKET_DATA").addObject().put("source", "FYERS").put("status", "SUCCESS")
-                .put("fetched_at", cutoff.toString()).put("detail", "Session summary built from this run")
-                .putObject("payload").put("completed_bars", 30);
+                .put("fetched_at", cutoff.toString()).put("detail", "")
+                .putObject("payload").put("observedAt", cutoff.toString()).put("completed_bars", 30);
         domains.putArray("HISTORICAL_AND_PREDICTIVE").addObject().put("source", "FYERS").put("status", "SUCCESS")
-                .put("fetched_at", cutoff.toString()).put("detail", "Session summary built from this run")
-                .putObject("payload").put("completed_bars", 30);
+                .put("fetched_at", cutoff.toString()).put("detail", "")
+                .putObject("payload").put("observedAt", cutoff.toString()).put("completed_bars", 30);
         domains.putArray("TECHNICAL_ANALYSIS").addObject().put("source", "TRENDLYNE").put("status", "SUCCESS")
                 .put("fetched_at", cutoff.toString()).put("detail", "")
                 .putObject("payload").put("observedAt", cutoff.toString()).put("ema20", 598.52);

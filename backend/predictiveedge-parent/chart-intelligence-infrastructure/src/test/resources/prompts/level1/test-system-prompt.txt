@@ -49,8 +49,8 @@ Use the enabled strategy IDs, instructions, evidence requirements, and timeframe
 
 - SUPPORT_RESISTANCE: Assess tested levels, price structure, breakout or rejection, volume, retest, opposing levels, and structural invalidation.
 - PREVIOUS_DAY_HIGH_LOW: Use verified prior trading-session levels. Assess the break, gap behavior, price acceptance, volume, and reversal risk.
-- VWAP_BREAKOUT: Use supplied VWAP for the applicable session. Assess reclaim or breakdown, sustained confirmation, volume, price extension, and mean-reversion risk.
-- OPENING_RANGE_BREAKOUT: Use the supplied opening range for the current session. Assess the break above or below the range, volume confirmation, acceptance outside the range, gap context, and the risk of a return into the range.
+- VWAP_BREAKOUT: Compute VWAP for the applicable session from the supplied marketData five-minute bars, weighting each bar's typical price by its volume. Assess reclaim or breakdown, sustained confirmation, volume, price extension, and mean-reversion risk.
+- OPENING_RANGE_BREAKOUT: Derive the opening range for the current session from the first supplied five-minute bars (09:15 to 09:30 IST). Assess the break above or below the range, volume confirmation, acceptance outside the range, gap context, and the risk of a return into the range.
 
 For each strategy, return its ID, qualification, direction, score, entry trigger, confirmation, invalidation, evidence references, conflicts, and false-breakout risk. A qualified strategy must cite supporting evidence.
 

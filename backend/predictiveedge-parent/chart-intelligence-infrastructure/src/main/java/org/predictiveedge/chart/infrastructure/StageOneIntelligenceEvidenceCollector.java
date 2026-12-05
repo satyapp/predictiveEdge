@@ -58,8 +58,6 @@ final class StageOneIntelligenceEvidenceCollector {
     static final String SCHEMA_VERSION = "stage-one-golden-copy-v1";
     static final int DEFAULT_WORKERS_PER_DATA_TYPE = 2;
     static final int COLLATOR_THREADS = 2;
-    /** Domains whose FYERS route is the candle history that the analysis already loads. */
-    private static final Set<EvidenceDomain> REUSABLE_CANDLE_DOMAINS = Set.of(EvidenceDomain.MARKET_DATA);
     /**
      * Domains not requested for intraday analysis for now. They are not fetched, so no source is called for them; their
      * stored evidence stays empty. Re-enable them here when they are needed again.
@@ -126,13 +124,13 @@ final class StageOneIntelligenceEvidenceCollector {
 
     /**
      * As {@link #collect(Collection, Instant, BrokerContext, EvidenceStage)}, but a stock with candles in
-     * {@code analysedSummaries} (keyed by upper-case symbol) gets its FYERS market-data and historical evidence from
-     * that summary, so no source is called for those domains. Other stocks are fetched through the connector as usual.
+     * {@code analysedCandles} (keyed by upper-case symbol) gets its FYERS market data from today's bars among them, with
+     * no source call. Other stocks, or stocks without today's bars, are fetched through the connector.
      */
     ObjectNode collect(Collection<String> symbols, Instant cutoff, BrokerContext brokerContext, EvidenceStage stage,
-            Map<String, ObjectNode> analysedSummaries) {
+            Map<String, List<Candle>> analysedCandles) {
+        Objects.requireNonNull(analysedCandles, "Analysed candles are required");
         Objects.requireNonNull(cutoff, "Evidence cutoff is required");
-        Objects.requireNonNull(analysedSummaries, "Analysed summaries are required");
         Objects.requireNonNull(stage, "Evidence stage is required");
         ObjectNode root = json.createObjectNode();
         root.put("schema_version", SCHEMA_VERSION);
@@ -147,12 +145,12 @@ final class StageOneIntelligenceEvidenceCollector {
                 .toList();
         if (distinct.isEmpty()) return root;
         stage.begin(distinct);
-        runParallel(distinct, cutoff, brokerContext, stage, analysedSummaries).forEach(stocks::add);
+        runParallel(distinct, cutoff, brokerContext, stage, analysedCandles).forEach(stocks::add);
         return root;
     }
 
     private List<ObjectNode> runParallel(List<String> symbols, Instant cutoff, BrokerContext brokerContext,
-            EvidenceStage stage, Map<String, ObjectNode> analysedSummaries) {
+            EvidenceStage stage, Map<String, List<Candle>> analysedCandles) {
         Map<EvidenceDomain, ExecutorService> groups = new EnumMap<>(EvidenceDomain.class);
         ExecutorService collators = Executors.newFixedThreadPool(COLLATOR_THREADS, threads("stage1-collator"));
         try {
@@ -165,7 +163,7 @@ final class StageOneIntelligenceEvidenceCollector {
                 Map<EvidenceDomain, CompletableFuture<Void>> writes = new EnumMap<>(EvidenceDomain.class);
                 for (EvidenceDomain domain : FETCHED_DOMAINS) {
                     writes.put(domain, CompletableFuture.runAsync(
-                            () -> fetchAndWrite(symbol, domain, cutoff, brokerContext, analysedSummaries, stage),
+                            () -> fetchAndWrite(symbol, domain, cutoff, brokerContext, analysedCandles.get(symbol), stage),
                             groups.get(domain)));
                 }
                 packages.add(CompletableFuture.allOf(writes.values().toArray(CompletableFuture[]::new))
@@ -180,43 +178,24 @@ final class StageOneIntelligenceEvidenceCollector {
     }
 
     private void fetchAndWrite(String symbol, EvidenceDomain domain, Instant cutoff,
-            BrokerContext brokerContext, Map<String, ObjectNode> analysedSummaries, EvidenceStage stage) {
+            BrokerContext brokerContext, List<Candle> analysedCandles, EvidenceStage stage) {
         ArrayNode values = json.createArrayNode();
-        List<ProviderEvidence> results = reusedCandleEvidence(domain, analysedSummaries.get(symbol), cutoff);
+        List<ProviderEvidence> results = null;
+        if (domain == EvidenceDomain.MARKET_DATA) {
+            List<Candle> bars = sessionBars(analysedCandles, cutoff);
+            if (!bars.isEmpty()) results = reusedSessionEvidence(domain, bars, cutoff);
+        }
         if (results == null) {
-            HistoricalDataRequest history = domain == EvidenceDomain.HISTORICAL_AND_PREDICTIVE
-                    ? dailyHistoryRequest(symbol, cutoff, brokerContext) : null;
+            HistoricalDataRequest history = switch (domain) {
+                case HISTORICAL_AND_PREDICTIVE -> dailyHistoryRequest(symbol, cutoff, brokerContext);
+                case MARKET_DATA -> sessionIntradayRequest(symbol, cutoff, brokerContext);
+                default -> null;
+            };
             results = connector.fetch(domain, new EvidenceQuery(symbol, query(domain, symbol), cutoff, brokerContext,
                     history, Map.of()));
         }
         results.forEach(value -> values.add(provider(value)));
         stage.write(symbol, domain, values);
-    }
-
-    /**
-     * Evidence built from candles the analysis already loaded from FYERS, or {@code null} when this domain or these
-     * candles do not allow it. FYERS is the first source for these domains, so the rest of the plan is recorded as
-     * SKIPPED, as the composite does once an earlier source succeeds. {@code fetchedAt} is the evidence cutoff, which
-     * is taken after the analysis loaded the candles. Zerodha gets no request here: it has no lookup of its own yet,
-     * so for stocks without analysed candles it stays UNAVAILABLE.
-     */
-    private static List<ProviderEvidence> reusedCandleEvidence(EvidenceDomain domain, ObjectNode summary,
-            Instant fetchedAt) {
-        if (summary == null || !REUSABLE_CANDLE_DOMAINS.contains(domain)) return null;
-        List<EvidenceRoute> routes = IntelligenceSourcePlan.routesFor(domain).stream()
-                .sorted(Comparator.comparingInt(EvidenceRoute::priority)).toList();
-        if (routes.isEmpty() || routes.get(0).source() != EvidenceSource.FYERS) return null;
-        var results = new ArrayList<ProviderEvidence>();
-        for (int index = 0; index < routes.size(); index++) {
-            EvidenceRoute route = routes.get(index);
-            results.add(index == 0
-                    ? new ProviderEvidence(domain, route.source(), route.role(), EvidenceFetchStatus.SUCCESS,
-                            fetchedAt, IntradaySessionSummary.sessionView(summary),
-                            "Session summary built from this run's analysed candles; no extra FYERS call")
-                    : new ProviderEvidence(domain, route.source(), route.role(), EvidenceFetchStatus.SKIPPED,
-                            fetchedAt, null, "Not called: an earlier source returned usable evidence"));
-        }
-        return List.copyOf(results);
     }
 
     /** Waits for every future, then rethrows the first failure with its original type. */
@@ -285,6 +264,66 @@ final class StageOneIntelligenceEvidenceCollector {
         }
     }
 
+    /** Today's bars among the analysed candles: from the session open, in the cutoff's market date, before the cutoff. */
+    private static List<Candle> sessionBars(List<Candle> candles, Instant cutoff) {
+        if (candles == null || candles.isEmpty()) return List.of();
+        Instant sessionOpen = cutoff.atZone(MARKET_ZONE).toLocalDate().atTime(9, 15).atZone(MARKET_ZONE).toInstant();
+        return candles.stream()
+                .filter(candle -> !candle.timestamp().isBefore(sessionOpen) && candle.timestamp().isBefore(cutoff))
+                .toList();
+    }
+
+    /**
+     * Today's FYERS bars that the analysis already loaded, recorded as the first source's evidence. FYERS is the first
+     * source for market data, so the rest of the plan is recorded as SKIPPED, as the composite does once an earlier
+     * source succeeds. Returns {@code null} when FYERS is not the first source.
+     */
+    private static List<ProviderEvidence> reusedSessionEvidence(EvidenceDomain domain, List<Candle> bars,
+            Instant fetchedAt) {
+        List<EvidenceRoute> routes = IntelligenceSourcePlan.routesFor(domain).stream()
+                .sorted(Comparator.comparingInt(EvidenceRoute::priority)).toList();
+        if (routes.isEmpty() || routes.get(0).source() != EvidenceSource.FYERS) return null;
+        var results = new ArrayList<ProviderEvidence>();
+        for (int index = 0; index < routes.size(); index++) {
+            EvidenceRoute route = routes.get(index);
+            results.add(index == 0
+                    ? new ProviderEvidence(domain, route.source(), route.role(), EvidenceFetchStatus.SUCCESS,
+                            fetchedAt, bars, "Today's FYERS bars from this run's analysis; no extra FYERS call")
+                    : new ProviderEvidence(domain, route.source(), route.role(), EvidenceFetchStatus.SKIPPED,
+                            fetchedAt, null, "Not called: an earlier source returned usable evidence"));
+        }
+        return List.copyOf(results);
+    }
+
+    /** Five-minute candles from this session's open up to the cutoff, from the FYERS instrument. */
+    private HistoricalDataRequest sessionIntradayRequest(String symbol, Instant cutoff, BrokerContext brokerContext) {
+        if (instruments == null || brokerContext == null) return null;
+        Instant sessionOpen = cutoff.atZone(MARKET_ZONE).toLocalDate().atTime(9, 15).atZone(MARKET_ZONE).toInstant();
+        if (!sessionOpen.isBefore(cutoff)) return null;
+        try {
+            var resolved = instruments.resolve(brokerContext, List.of(new Instrument("NSE", symbol))).getFirst();
+            return new HistoricalDataRequest(resolved.instrument(), resolved.providerInstrumentId(),
+                    CandleInterval.FIVE_MINUTES, sessionOpen, cutoff, false, false);
+        } catch (RuntimeException unresolved) {
+            return null;
+        }
+    }
+
+    /** Five-minute bars as the broker supplied them: [timestamp, open, high, low, close, volume]. */
+    private ObjectNode intradayView(List<Candle> candles) {
+        ObjectNode view = json.createObjectNode();
+        view.put("bar_interval", "5M");
+        view.put("bar_format", "[timestamp, open, high, low, close, volume]");
+        view.put("completed_bars", candles.size());
+        var sorted = candles.stream().sorted(Comparator.comparing(Candle::timestamp)).toList();
+        if (!sorted.isEmpty()) view.put("observedAt", sorted.getLast().timestamp().toString());
+        ArrayNode bars = view.putArray("bars");
+        sorted.forEach(candle -> bars.addArray()
+                .add(candle.timestamp().toString()).add(candle.open()).add(candle.high()).add(candle.low())
+                .add(candle.close()).add(candle.volume()));
+        return view;
+    }
+
     /** Compact daily view of candles: [market date, open, high, low, close, volume]. */
     private ObjectNode dailyView(List<Candle> candles) {
         ObjectNode view = json.createObjectNode();
@@ -312,7 +351,8 @@ final class StageOneIntelligenceEvidenceCollector {
         if (value.payload() == null) evidence.putNull("payload");
         else if (value.payload() instanceof List<?> rows && !rows.isEmpty() && rows.getFirst() instanceof Candle) {
             List<Candle> candles = rows.stream().map(Candle.class::cast).toList();
-            evidence.set("payload", dailyView(candles));
+            evidence.set("payload", value.domain() == EvidenceDomain.MARKET_DATA
+                    ? intradayView(candles) : dailyView(candles));
         } else evidence.set("payload", json.valueToTree(value.payload()));
         evidence.put("detail", value.detail());
         return evidence;

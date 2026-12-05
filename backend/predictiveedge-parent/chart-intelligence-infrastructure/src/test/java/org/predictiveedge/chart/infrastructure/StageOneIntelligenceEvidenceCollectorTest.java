@@ -183,29 +183,37 @@ class StageOneIntelligenceEvidenceCollectorTest {
     }
 
     @Test
-    void reusesTheCandlesTheAnalysisLoadedInsteadOfCallingAnySourceForThoseDomains() {
+    void marketDataAndHistoryAreFetchedFromTheConnectorForEveryStock() {
         var connector = new RecordingConnector(0);
-        var candles = List.of(new Candle(new Instrument("NSE", "INFY"), Instant.parse("2026-11-14T05:50:00Z"),
-                BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, 10L, null));
         var json = new ObjectMapper().registerModule(new JavaTimeModule());
-        var summary = IntradaySessionSummary.build(json, candles, CUTOFF, null);
 
         var result = new StageOneIntelligenceEvidenceCollector(connector, json)
-                .collect(List.of("INFY", "TCS"), CUTOFF, null, new InMemoryEvidenceStage(), Map.of("INFY", summary));
+                .collect(List.of("INFY", "TCS"), CUTOFF, null, new InMemoryEvidenceStage());
 
-        // Market data is reused from the analysed candles; historical evidence always gets its own daily request.
-        assertThat(connector.calls).doesNotContainKeys("INFY:MARKET_DATA");
-        assertThat(connector.calls).containsKeys("INFY:HISTORICAL_AND_PREDICTIVE", "TCS:MARKET_DATA",
-                "TCS:HISTORICAL_AND_PREDICTIVE");
+        assertThat(connector.calls).containsKeys("INFY:MARKET_DATA", "TCS:MARKET_DATA",
+                "INFY:HISTORICAL_AND_PREDICTIVE", "TCS:HISTORICAL_AND_PREDICTIVE");
         assertThat(result.at("/stocks/0/symbol").asText()).isEqualTo("INFY");
+        assertThat(result.at("/stocks/0/evidence_by_domain/MARKET_DATA/0/source").asText()).isEqualTo("TRENDLYNE");
+    }
+
+    @Test
+    void reusesTodaysBarsTheAnalysisLoadedForMarketDataWithoutCallingAnySource() {
+        var connector = new RecordingConnector(0);
+        var json = new ObjectMapper().registerModule(new JavaTimeModule());
+        var bar = new Candle(new Instrument("NSE", "INFY"), Instant.parse("2026-11-14T05:50:00Z"),
+                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 10L, null);
+
+        var result = new StageOneIntelligenceEvidenceCollector(connector, json)
+                .collect(List.of("INFY", "TCS"), CUTOFF, null, new InMemoryEvidenceStage(), Map.of("INFY", List.of(bar)));
+
+        assertThat(connector.calls).doesNotContainKeys("INFY:MARKET_DATA");
+        assertThat(connector.calls).containsKeys("TCS:MARKET_DATA", "INFY:HISTORICAL_AND_PREDICTIVE");
         JsonNode market = result.at("/stocks/0/evidence_by_domain/MARKET_DATA");
         assertThat(market.get(0).path("source").asText()).isEqualTo("FYERS");
         assertThat(market.get(0).path("status").asText()).isEqualTo("SUCCESS");
-        assertThat(market.get(0).at("/payload/completed_bars").asInt()).isEqualTo(1);
+        assertThat(market.get(0).at("/payload/bar_interval").asText()).isEqualTo("5M");
         assertThat(market.get(0).at("/payload/bars")).hasSize(1);
-        assertThat(market.findValuesAsText("status")).first().isEqualTo("SUCCESS");
         assertThat(market.findValuesAsText("status").subList(1, market.size())).containsOnly("SKIPPED");
-        assertThat(result.at("/stocks/1/evidence_by_domain/MARKET_DATA/0/source").asText()).isEqualTo("TRENDLYNE");
     }
 
     /** Writes nothing useful and returns a fixed row, so the test can tell whether collation reads the stage. */

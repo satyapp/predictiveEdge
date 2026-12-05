@@ -292,17 +292,13 @@ final class LevelOneCommand {
                         || row.path("payload").isMissingNode()) continue;
                 String provider = row.path("source").asText();
                 JsonNode payload = row.get("payload");
-                // Imported runs cannot cite current, undated enrichment as historical evidence.
-                // The historical service independently enforces cutoff for its candle window.
-                boolean reusedHistory = "FYERS".equals(provider)
-                        && row.path("detail").asText().startsWith("Session summary built from this run");
                 Instant observedAt = observedAt(payload);
                 Instant retrievedAt = Instant.parse(row.path("fetched_at").asText());
                 if (domain == EvidenceDomain.NEWS_AND_SENTIMENT) {
                     payload = newsEnricher.enrich(payload, provider, symbol, cutoff, retrievedAt);
                     observedAt = latestNewsTimestamp(payload);
                 }
-                if (!reusedHistory && !withinCutoff(key, observedAt, retrievedAt, cutoff, realTime))
+                if (!withinCutoff(key, observedAt, retrievedAt, cutoff, realTime))
                     continue;
                 boolean marketScope = "NSE".equals(provider)
                         && (domain == EvidenceDomain.MACRO_AND_ECONOMIC || domain == EvidenceDomain.INSTITUTIONAL_FLOWS);
