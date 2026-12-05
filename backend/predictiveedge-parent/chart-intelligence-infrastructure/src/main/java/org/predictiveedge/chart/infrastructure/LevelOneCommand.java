@@ -43,7 +43,7 @@ final class LevelOneCommand {
      * required in every response and must be MISSING, STALE, INVALID or NOT_APPLICABLE with signal UNKNOWN.
      */
     private static final Set<EvidenceDomain> WITHHELD_FROM_AI = Set.of(
-            EvidenceDomain.MACRO_AND_ECONOMIC, EvidenceDomain.CORPORATE_ACTIONS);
+            EvidenceDomain.MACRO_AND_ECONOMIC, EvidenceDomain.CORPORATE_ACTIONS, EvidenceDomain.CHART_PATTERNS);
     private static final Set<String> CREDENTIAL_FIELDS = Set.of("apikey", "accesstoken", "refreshtoken",
             "authorization", "clientsecret", "password", "sessiontoken", "cookie", "setcookie");
     private static final Map<EvidenceDomain, String> KEYS = Map.ofEntries(
