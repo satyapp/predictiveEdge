@@ -180,6 +180,17 @@ class LevelOneCommandTest {
     }
 
     @Test
+    void rejectsAnEntryWhoseSquareOffFallsAfterTheRegularSession() throws Exception {
+        var transport = new FixtureTransport(false);
+        transport.lateSquareOff = true;
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+        var stock = result.analysis().path("stockAnalyses").path(0);
+        assertThat(stock.path("recommendation").path("action").asText()).isEqualTo("NO_TRADE");
+        assertThat(stock.path("warnings").toString()).contains("regular session");
+    }
+
+    @Test
     void retriesRequestIdMismatchWithTheExactTrustedIdentifiers() throws Exception {
         var transport = new FixtureTransport(false);
         transport.wrongRequestIdOnFirstCall = true;
@@ -301,6 +312,7 @@ class LevelOneCommandTest {
         private final boolean inventReference;
         private boolean crossCategoryOnFirstCall;
         private boolean wrongPriceTypeOnFirstCall;
+        private boolean lateSquareOff;
         private boolean wrongRequestIdOnFirstCall;
         private int calls;
         private JsonNode request;
@@ -348,6 +360,13 @@ class LevelOneCommandTest {
                         .put("target1", 105).put("target2", 120).put("holdingPeriod", "INTRADAY")
                         .put("invalidationCondition", "Below stop");
                 trade.putObject("entryRange").put("minimum", 99).put("maximum", 101);
+                var timing = trade.putObject("timing").put("newEntryCutoff", "11:30")
+                        .put("squareOffTime", lateSquareOff ? "15:45" : "15:15");
+                timing.putArray("favorableConditions").add("Volume confirmation holds above the opening range");
+                var validity = trade.putObject("validity").put("explanation", "Fixture");
+                validity.putArray("conditionsMet").add("Volume confirmation");
+                validity.putArray("conditionsPending");
+                validity.putArray("invalidators").add("Below stop");
                 if (wrongPriceTypeOnFirstCall && calls == 1) trade.put("target1", "105");
                 var scores = stock.putObject("scoreBreakdown");
                 request.path("scoringConfiguration").fieldNames().forEachRemaining(key -> scores.put(key, 90));

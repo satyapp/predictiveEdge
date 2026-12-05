@@ -34,6 +34,8 @@ import org.predictiveedge.intelligence.connector.EvidenceDomain;
 final class LevelOneCommand {
     private static final String RESOURCES = "/prompts/level1/v1.3/";
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
+    private static final LocalTime SESSION_OPEN = LocalTime.of(9, 15);
+    private static final LocalTime SESSION_CLOSE = LocalTime.of(15, 30);
     private static final int MAX_BATCH_SIZE = 5;
     private static final int REQUEST_OVERHEAD = 256;
     private static final Set<String> UNKNOWN_STATUSES = Set.of("MISSING", "STALE", "INVALID", "NOT_APPLICABLE");
@@ -607,6 +609,16 @@ final class LevelOneCommand {
             reject(stock, trade, "NO_TRADE", "Invalid entry range, stop or targets.");
             return;
         }
+        String timingFault = timingFault(trade, configuration);
+        if (timingFault != null) {
+            reject(stock, trade, "NO_TRADE", timingFault);
+            return;
+        }
+        if (trade.path("validity").path("explanation").asText().isBlank()
+                || trade.path("validity").path("invalidators").isEmpty()) {
+            reject(stock, trade, "NO_TRADE", "The validity explanation or its invalidators are missing.");
+            return;
+        }
         BigDecimal worstEntry = buy ? high : low;
         BigDecimal loss = buy ? worstEntry.subtract(stop) : stop.subtract(worstEntry);
         BigDecimal reward1 = buy ? target1.subtract(worstEntry) : worstEntry.subtract(target1);
@@ -634,6 +646,33 @@ final class LevelOneCommand {
                 reject(stock, trade, "NO_TRADE", "Estimated costs put net reward-to-risk below the configured minimum.");
             }
         }
+    }
+
+    /** Returns why the proposed entry timing is unusable, or null when it is valid for the remaining session. */
+    private static String timingFault(JsonNode trade, JsonNode configuration) {
+        var timing = trade.path("timing");
+        LocalTime cutoff = clock(timing.path("newEntryCutoff"));
+        LocalTime squareOff = clock(timing.path("squareOffTime"));
+        if (cutoff == null || squareOff == null) {
+            return "The new-entry cutoff or square-off time is missing or not an IST HH:mm time.";
+        }
+        if (timing.path("favorableConditions").isEmpty()) {
+            return "No favorable conditions were given for the entry.";
+        }
+        if (cutoff.isBefore(SESSION_OPEN) || !cutoff.isBefore(SESSION_CLOSE)
+                || !squareOff.isAfter(cutoff) || squareOff.isAfter(SESSION_CLOSE)) {
+            return "The new-entry cutoff and square-off time must fall in the regular session, in that order.";
+        }
+        LocalTime now = Instant.parse(configuration.path("analysisCutoffTime").asText()).atZone(MARKET_ZONE).toLocalTime();
+        if (!cutoff.isAfter(now)) {
+            return "No entry window remains: the new-entry cutoff is not after the analysis time.";
+        }
+        return null;
+    }
+
+    private static LocalTime clock(JsonNode value) {
+        return value.isTextual() && value.asText().matches("([01]\\d|2[0-3]):[0-5]\\d")
+                ? LocalTime.parse(value.asText()) : null;
     }
 
     private static boolean qualifiedStrategy(JsonNode stock, JsonNode trade, String direction) {

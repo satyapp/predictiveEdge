@@ -238,6 +238,36 @@
                   "COMPLETE",
                   "PARTIAL"
                 ]
+              },
+              "timing": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "newEntryCutoff": {
+                    "type": ["string", "null"],
+                    "description": "Latest IST clock time (HH:mm) for a new entry. Null unless action is BUY or SELL."
+                  },
+                  "squareOffTime": {
+                    "type": ["string", "null"],
+                    "description": "IST clock time (HH:mm) by which the position must be closed. Null unless action is BUY or SELL."
+                  },
+                  "favorableConditions": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  }
+                },
+                "required": ["newEntryCutoff", "squareOffTime", "favorableConditions"]
+              },
+              "validity": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "explanation": { "type": "string" },
+                  "conditionsMet": { "type": "array", "items": { "type": "string" } },
+                  "conditionsPending": { "type": "array", "items": { "type": "string" } },
+                  "invalidators": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["explanation", "conditionsMet", "conditionsPending", "invalidators"]
               }
             },
             "required": [
@@ -251,7 +281,9 @@
               "target1",
               "target2",
               "holdingPeriod",
-              "invalidationCondition"
+              "invalidationCondition",
+              "timing",
+              "validity"
             ]
           },
           "scoreBreakdown": {
