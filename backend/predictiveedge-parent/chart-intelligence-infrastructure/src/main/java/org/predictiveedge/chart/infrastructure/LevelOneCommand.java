@@ -182,10 +182,10 @@ final class LevelOneCommand {
                         ? "No usable historical technical assessment was available."
                         : String.join(" ", analysis.assessment().reasons());
                 bySymbol.put(symbol, excluded(candidate, reason, FailureStage.EVIDENCE, "TECHNICAL_EVIDENCE_MISSING"));
-            } else if (IMPORTANT_EVIDENCE.stream().allMatch(key -> candidate.path("evidence").path(key).isEmpty())) {
-                // Nothing to analyse: no important evidence at all, so the model is not called.
+            } else if (IMPORTANT_EVIDENCE.stream().noneMatch(key -> hasProviderEvidence(candidate.path("evidence").path(key)))) {
+                // No provider data for any important category: our own technical assessment alone is not enough.
                 excludedCandidates.add(candidate);
-                bySymbol.put(symbol, excluded(candidate, "No important Level 1 evidence was supplied.",
+                bySymbol.put(symbol, excluded(candidate, "No provider evidence for the important Level 1 categories.",
                         FailureStage.EVIDENCE, "IMPORTANT_EVIDENCE_MISSING"));
             } else {
                 candidates.add(candidate);
@@ -321,9 +321,24 @@ final class LevelOneCommand {
             }
             if (!bucket.isEmpty()) evidence.set(key, bucket);
         }
-        // Only evidence from broker and external providers is sent to the AI. Our own screener observation and
-        // technical assessment are not, so the AI sees the same inputs the screener used only through provider data.
+        // Our deterministic technical assessment (EMA, RSI, ATR, indicative levels) is sent as technicalAnalysis
+        // evidence with provider PREDICTIVEEDGE, as of the cutoff, when the analysis was observed by then.
+        if (analysis != null && !analysis.observation().observedAt().isAfter(cutoff)) {
+            var technical = evidence.has("technicalAnalysis") ? (ArrayNode) evidence.get("technicalAnalysis")
+                    : evidence.putArray("technicalAnalysis");
+            technical.add(evidence("PREDICTIVEEDGE", "technicalAnalysis",
+                    symbol, cutoff, cutoff, json.valueToTree(analysis.assessment()),
+                    "Deterministic technical assessment as of the cutoff").put("evidenceId", "E" + nextId[0]++));
+        }
         return candidate;
+    }
+
+    /** True when at least one row comes from a provider, not from our own PREDICTIVEEDGE assessment. */
+    private static boolean hasProviderEvidence(JsonNode rows) {
+        for (JsonNode row : rows) {
+            if (!"PREDICTIVEEDGE".equals(row.path("provider").asText())) return true;
+        }
+        return false;
     }
 
     /** Marks the recommendation PARTIAL when any important evidence is not ANALYZED or CONFLICTING. */

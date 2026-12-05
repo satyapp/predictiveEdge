@@ -95,17 +95,13 @@ class LevelOneCommandTest {
     }
 
     @Test
-    void analysesWithoutTechnicalEvidenceAndMarksTheRecommendationPartial() throws Exception {
-        var input = evidence();
-        ((ObjectNode) input.path("stocks").path(0).path("evidence_by_domain")).remove("TECHNICAL_ANALYSIS");
+    void marksTheRecommendationPartialWhenPreOpenAndMarketDepthAreMissing() throws Exception {
         var transport = new FixtureTransport(false);
-        var result = command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false,
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
                 transport, "test-model", 4096, 65536);
 
         assertThat(result.invoked()).isTrue();
         var stock = result.analysis().path("stockAnalyses").path(0);
-        assertThat(stock.path("evidenceAssessment").path("technicalAnalysis").path("status").asText())
-                .isEqualTo("MISSING");
         assertThat(stock.path("recommendation").path("evidenceCoverage").asText()).isEqualTo("PARTIAL");
     }
 
@@ -131,16 +127,15 @@ class LevelOneCommandTest {
     }
 
     @Test
-    void neverSendsOurOwnScreenerObservationOrTechnicalAssessment() throws Exception {
+    void sendsOurTechnicalAssessmentBesideProviderTechnicalEvidenceButNeverOurMarketData() throws Exception {
         var transport = new FixtureTransport(false);
         command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
                 transport, "test-model", 4096, 65536);
         var evidence = transport.request.path("stockCandidates").path(0).path("evidence");
-        for (String domain : List.of("marketData", "technicalAnalysis"))
-            for (JsonNode item : evidence.path(domain))
-                assertThat(item.path("provider").asText()).isNotEqualTo("PREDICTIVEEDGE");
-        assertThat(evidence.path("technicalAnalysis").size()).isEqualTo(1);
-        assertThat(evidence.path("technicalAnalysis").get(0).path("provider").asText()).isEqualTo("TRENDLYNE");
+        for (JsonNode item : evidence.path("marketData"))
+            assertThat(item.path("provider").asText()).isNotEqualTo("PREDICTIVEEDGE");
+        assertThat(evidence.path("technicalAnalysis").findValuesAsText("provider"))
+                .containsExactlyInAnyOrder("TRENDLYNE", "PREDICTIVEEDGE");
     }
 
     @Test
