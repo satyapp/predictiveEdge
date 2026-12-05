@@ -59,15 +59,16 @@ class StageOneIntelligenceEvidenceCollectorTest {
     }
 
     @Test
-    void neverRequestsMacroOrCorporateActionsFromAnySource() {
+    void neverRequestsMacroCorporateActionsOrChartPatternsFromAnySource() {
         var connector = new RecordingConnector(0);
         var result = new StageOneIntelligenceEvidenceCollector(connector, new ObjectMapper())
                 .collect(List.of("INFY", "TCS"), CUTOFF);
 
         assertThat(connector.calls).doesNotContainKeys("INFY:MACRO_AND_ECONOMIC", "INFY:CORPORATE_ACTIONS",
-                "TCS:MACRO_AND_ECONOMIC", "TCS:CORPORATE_ACTIONS");
+                "INFY:CHART_PATTERNS", "TCS:MACRO_AND_ECONOMIC", "TCS:CORPORATE_ACTIONS", "TCS:CHART_PATTERNS");
         assertThat(result.at("/stocks/0/evidence_by_domain/MACRO_AND_ECONOMIC")).isEmpty();
         assertThat(result.at("/stocks/0/evidence_by_domain/CORPORATE_ACTIONS")).isEmpty();
+        assertThat(result.at("/stocks/0/evidence_by_domain/CHART_PATTERNS")).isEmpty();
     }
 
     @Test

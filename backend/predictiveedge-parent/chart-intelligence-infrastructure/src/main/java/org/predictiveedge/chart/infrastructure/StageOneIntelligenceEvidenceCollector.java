@@ -65,7 +65,7 @@ final class StageOneIntelligenceEvidenceCollector {
      * stored evidence stays empty. Re-enable them here when they are needed again.
      */
     static final Set<EvidenceDomain> NOT_FETCHED_FOR_INTRADAY = Set.of(
-            EvidenceDomain.MACRO_AND_ECONOMIC, EvidenceDomain.CORPORATE_ACTIONS);
+            EvidenceDomain.MACRO_AND_ECONOMIC, EvidenceDomain.CORPORATE_ACTIONS, EvidenceDomain.CHART_PATTERNS);
     private static final List<EvidenceDomain> FETCHED_DOMAINS = Arrays.stream(EvidenceDomain.values())
             .filter(domain -> !NOT_FETCHED_FOR_INTRADAY.contains(domain)).toList();
     /** Calendar days of daily candles requested for historical evidence (FYERS allows up to 366 per call). */
