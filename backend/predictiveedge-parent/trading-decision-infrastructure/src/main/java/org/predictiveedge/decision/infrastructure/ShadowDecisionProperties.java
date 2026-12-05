@@ -11,6 +11,8 @@ public class ShadowDecisionProperties {
     private String venue = "NSE";
     private String instrumentId;
     private BigDecimal minimumDirectionalProbability = BigDecimal.valueOf(.55);
+    private String brokerAccountId;
+    private String marketSymbol;
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -22,4 +24,8 @@ public class ShadowDecisionProperties {
     public void setInstrumentId(String instrumentId) { this.instrumentId = instrumentId; }
     public BigDecimal getMinimumDirectionalProbability() { return minimumDirectionalProbability; }
     public void setMinimumDirectionalProbability(BigDecimal value) { this.minimumDirectionalProbability = value; }
+    public String getBrokerAccountId() { return brokerAccountId; }
+    public void setBrokerAccountId(String brokerAccountId) { this.brokerAccountId = brokerAccountId; }
+    public String getMarketSymbol() { return marketSymbol; }
+    public void setMarketSymbol(String marketSymbol) { this.marketSymbol = marketSymbol; }
 }
