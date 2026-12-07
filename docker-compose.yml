@@ -96,6 +96,7 @@ services:
       PE_AI_PROVIDER: ${PE_AI_PROVIDER:-ollama}
       PE_AI_LEVEL1_PROVIDER: ${PE_AI_LEVEL1_PROVIDER:-ollama}
       PE_AI_LEVEL1_SYSTEM_PROMPT: "${PE_AI_LEVEL1_SYSTEM_PROMPT:-}"
+      PE_AI_LEVEL1_SYSTEM_PROMPT_FILE: "${PE_AI_LEVEL1_SYSTEM_PROMPT_FILE-/app/prompts/level1-system-prompt-v1.4.txt}"
       PE_AI_LEVEL1_ENABLED_STRATEGIES: "${PE_AI_LEVEL1_ENABLED_STRATEGIES:-}"
       PE_AI_LEVEL2_PROVIDER: ${PE_AI_LEVEL2_PROVIDER:-none}
       PE_OLLAMA_MODEL: ${PE_OLLAMA_MODEL:-qwen3:8b}
@@ -128,6 +129,8 @@ services:
       
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      - ./docs/level1-system-prompt-v1.4.txt:/app/prompts/level1-system-prompt-v1.4.txt:ro
     depends_on:
       redis:
         condition: service_healthy

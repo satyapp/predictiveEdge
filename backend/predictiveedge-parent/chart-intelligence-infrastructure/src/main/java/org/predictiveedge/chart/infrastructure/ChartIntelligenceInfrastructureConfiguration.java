@@ -3,8 +3,11 @@ package org.predictiveedge.chart.infrastructure;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.regex.Pattern;
 import org.predictiveedge.broker.spi.HistoricalMarketDataProvider;
 import org.predictiveedge.broker.spi.LiveMarketDataInstrumentResolver;
 import org.predictiveedge.chart.application.NsePreOpenCsvParser;
@@ -38,6 +41,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 @Configuration(proxyBeanMethods = false)
 public class ChartIntelligenceInfrastructureConfiguration {
+    private static final Pattern LEVEL_ONE_PROMPT_NAME = Pattern.compile("level1-system-prompt-v(\\d+\\.\\d+)\\.txt");
+
     @Bean
     StageOneIntelligenceEvidenceCollector stageOneIntelligenceEvidenceCollector(
             IntelligenceDataConnector connector, ObjectMapper json,
@@ -87,8 +92,20 @@ public class ChartIntelligenceInfrastructureConfiguration {
     @Bean
     LevelOneCommand levelOneCommand(ObjectMapper json,
             @Value("${predictiveedge.ai.level-one.system-prompt:}") String systemPrompt,
+            @Value("${predictiveedge.ai.level-one.system-prompt-file:}") String promptFile,
             @Value("${predictiveedge.ai.level-one.enabled-strategies:}") String enabledStrategies) {
-        return new LevelOneCommand(json, systemPrompt, enabledStrategies);
+        if (promptFile.isBlank()) return new LevelOneCommand(json, systemPrompt, enabledStrategies);
+        try {
+            Path path = Path.of(promptFile);
+            var name = LEVEL_ONE_PROMPT_NAME.matcher(path.getFileName().toString());
+            if (!name.matches()) {
+                throw new IllegalStateException("Level 1 prompt file must be named level1-system-prompt-v<major>.<minor>.txt");
+            }
+            String prompt = Files.readString(path);
+            return new LevelOneCommand(json, prompt, enabledStrategies, name.group(1) + ".0");
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("Cannot read configured Level 1 prompt file: " + promptFile, failure);
+        }
     }
 
     @Bean
@@ -197,7 +214,7 @@ public class ChartIntelligenceInfrastructureConfiguration {
             @Value("${predictiveedge.ai.openrouter.level-one-model:anthropic/claude-haiku-5.5}") String model,
             @Value("${predictiveedge.ai.openrouter.endpoint:https://openrouter.ai/api/v1/chat/completions}") URI endpoint,
             @Value("${predictiveedge.ai.openrouter.timeout-seconds:180}") long timeoutSeconds,
-            @Value("${predictiveedge.ai.openrouter.level-one-maximum-output-tokens:2048}") int outputTokens,
+            @Value("${predictiveedge.ai.openrouter.level-one-maximum-output-tokens:4096}") int outputTokens,
             @Value("${predictiveedge.ai.openrouter.level-one-context-window-tokens:65536}") int contextTokens,
             @Value("${predictiveedge.ai.openrouter.application-url:}") String applicationUrl,
             @Value("${predictiveedge.ai.openrouter.application-name:PredictiveEdge}") String applicationName) {

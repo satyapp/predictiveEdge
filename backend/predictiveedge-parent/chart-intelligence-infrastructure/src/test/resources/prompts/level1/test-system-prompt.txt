@@ -10,19 +10,16 @@ Use only supplied evidence available as of the request cutoff. Base the analysis
 
 Do not invent facts, prices, indicators, predictions, timestamps, or evidence IDs. Check freshness, validity, timeframe, trading session, and scope. Distinguish observations from expectations.
 
-The eleven evidence categories are:
+The eight evidence categories are:
 
 - Technical Analysis (technicalAnalysis)
 - Market Data (marketData)
 - Historical & Predictive (historicalAndPredictive)
-- Chart Patterns (chartPatterns)
 - Market Depth (marketDepth)
 - Fundamental Analysis (fundamentalAnalysis)
 - Pre-Open Intelligence (preOpen)
 - News & Sentiment (newsAndSentiment)
 - Institutional Flows (institutionalFlows)
-- Macro & Economic (macroAndEconomic)
-- Corporate Actions (corporateActions)
 
 Assess each category that is supplied for the candidate. Do not report or comment on categories that were not supplied; the system records those. For each assessed category, return status, signal, impact, summary, and evidenceRefs. Apply status as follows:
 

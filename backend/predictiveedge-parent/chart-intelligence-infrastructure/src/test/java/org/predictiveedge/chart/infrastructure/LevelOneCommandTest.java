@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -15,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.predictiveedge.broker.domain.Candle;
 import org.predictiveedge.broker.domain.Instrument;
 import org.predictiveedge.broker.domain.LiveMarketDataInstrument;
@@ -36,6 +39,23 @@ class LevelOneCommandTest {
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final LevelOneCommand command = new LevelOneCommand(json, TEST_PROMPT);
     private final Instant cutoff = Instant.parse("2026-12-03T05:00:00Z");
+
+    @Test
+    void usesConfiguredFileAheadOfInlinePromptAndReportsIndependentVersions(@TempDir Path directory) throws Exception {
+        String prompt = "Version 1.4 fixture system prompt";
+        Path file = Files.writeString(directory.resolve("level1-system-prompt-v1.4.txt"), prompt);
+        var configured = new ChartIntelligenceInfrastructureConfiguration()
+                .levelOneCommand(json, "Old inline prompt", file.toString(), "");
+        var transport = new FixtureTransport(false);
+
+        var result = configured.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        assertThat(transport.systemPrompt).isEqualTo(prompt);
+        assertThat(transport.request.path("promptVersion").asText()).isEqualTo("1.4.0");
+        assertThat(transport.request.path("schemaVersion").asText()).isEqualTo("1.3.0");
+        assertThat(result.snapshot().path("promptVersion").asText()).isEqualTo("1.4.0");
+    }
 
     @Test
     void sendsCollectedDailyHistoryForAFileCutoffAndOmitsTheUnfinishedSession() throws Exception {
@@ -188,8 +208,12 @@ class LevelOneCommandTest {
         assertThat(evidence.has("marketDepth")).isFalse();
         // Types that were not supplied are recorded by the system as MISSING, not reported by the model.
         var coverage = result.analysis().path("stockAnalyses").path(0).path("evidenceAssessment");
-        assertThat(coverage.path("macroAndEconomic").path("status").asText()).isEqualTo("MISSING");
-        assertThat(coverage.path("macroAndEconomic").path("signal").asText()).isEqualTo("UNKNOWN");
+        assertThat(coverage.path("marketDepth").path("status").asText()).isEqualTo("MISSING");
+        assertThat(coverage.path("marketDepth").path("signal").asText()).isEqualTo("UNKNOWN");
+        assertThat(coverage.propertyStream().map(Map.Entry::getKey)).containsExactlyInAnyOrderElementsOf(EVIDENCE_TYPES);
+        var properties = transport.schema.at("/properties/stockAnalyses/items/properties/evidenceAssessment/properties");
+        assertThat(properties.propertyStream().map(Map.Entry::getKey))
+                .containsExactlyInAnyOrderElementsOf(EVIDENCE_TYPES);
     }
 
     @Test
@@ -377,8 +401,8 @@ class LevelOneCommandTest {
         return root;
     }
 
-    private static final List<String> EVIDENCE_TYPES = List.of("chartPatterns", "corporateActions",
-            "fundamentalAnalysis", "historicalAndPredictive", "institutionalFlows", "macroAndEconomic", "marketData",
+    private static final List<String> EVIDENCE_TYPES = List.of(
+            "fundamentalAnalysis", "historicalAndPredictive", "institutionalFlows", "marketData",
             "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen");
 
     private final class FixtureTransport implements StructuredChatCompletionTransport {

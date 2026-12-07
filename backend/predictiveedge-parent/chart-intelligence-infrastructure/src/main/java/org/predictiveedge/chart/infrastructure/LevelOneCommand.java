@@ -38,6 +38,9 @@ final class LevelOneCommand {
     private static final LocalTime SESSION_CLOSE = LocalTime.of(15, 30);
     private static final int MAX_BATCH_SIZE = 5;
     private static final int REQUEST_OVERHEAD = 256;
+    private static final int OUTPUT_BATCH_OVERHEAD = 512;
+    private static final int OUTPUT_PER_CANDIDATE = 2200;
+    private static final int OUTPUT_PER_STRATEGY = 300;
     private static final Set<String> UNKNOWN_STATUSES = Set.of("MISSING", "STALE", "INVALID", "NOT_APPLICABLE");
     /**
      * Important but not mandatory. A candidate is still analysed when these are missing; the recommendation is then
@@ -45,21 +48,12 @@ final class LevelOneCommand {
      */
     private static final Set<String> IMPORTANT_EVIDENCE = Set.of("preOpen", "marketData",
             "historicalAndPredictive", "technicalAnalysis", "marketDepth");
-    /**
-     * Domains withheld from the AI for now because they do not help intraday analysis. Their assessments are still
-     * required in every response and must be MISSING, STALE, INVALID or NOT_APPLICABLE with signal UNKNOWN.
-     */
-    private static final Set<EvidenceDomain> WITHHELD_FROM_AI = Set.of(
-            EvidenceDomain.MACRO_AND_ECONOMIC, EvidenceDomain.CORPORATE_ACTIONS, EvidenceDomain.CHART_PATTERNS);
     private static final Set<String> CREDENTIAL_FIELDS = Set.of("apikey", "accesstoken", "refreshtoken",
             "authorization", "clientsecret", "password", "sessiontoken", "cookie", "setcookie");
     private static final Map<EvidenceDomain, String> KEYS = Map.ofEntries(
-            Map.entry(EvidenceDomain.CHART_PATTERNS, "chartPatterns"),
-            Map.entry(EvidenceDomain.CORPORATE_ACTIONS, "corporateActions"),
             Map.entry(EvidenceDomain.FUNDAMENTAL_ANALYSIS, "fundamentalAnalysis"),
             Map.entry(EvidenceDomain.HISTORICAL_AND_PREDICTIVE, "historicalAndPredictive"),
             Map.entry(EvidenceDomain.INSTITUTIONAL_FLOWS, "institutionalFlows"),
-            Map.entry(EvidenceDomain.MACRO_AND_ECONOMIC, "macroAndEconomic"),
             Map.entry(EvidenceDomain.MARKET_DATA, "marketData"),
             Map.entry(EvidenceDomain.MARKET_DEPTH, "marketDepth"),
             Map.entry(EvidenceDomain.NEWS_AND_SENTIMENT, "newsAndSentiment"),
@@ -81,8 +75,14 @@ final class LevelOneCommand {
     }
 
     LevelOneCommand(ObjectMapper json, String systemPromptOverride, String enabledStrategiesOverride) {
+        this(json, systemPromptOverride, enabledStrategiesOverride, "1.3.0");
+    }
+
+    LevelOneCommand(ObjectMapper json, String systemPromptOverride, String enabledStrategiesOverride,
+            String promptVersion) {
         this.json = json;
         template = resource("level1-command.json");
+        template.put("promptVersion", promptVersion);
         if (systemPromptOverride == null || systemPromptOverride.isBlank())
             throw new IllegalStateException("Level 1 system prompt is not configured. Set PE_AI_LEVEL1_SYSTEM_PROMPT"
                     + " (predictiveedge.ai.level-one.system-prompt).");
@@ -203,8 +203,9 @@ final class LevelOneCommand {
             ObjectNode request = null;
             String requestJson = null;
             String requestId = UUID.randomUUID().toString();
-            long outputPerCandidate = 1300L + 170L * enabledStrategyIds.size();
-            int batchLimit = (int) Math.clamp(outputTokens / outputPerCandidate, 1, MAX_BATCH_SIZE);
+            long outputPerCandidate = OUTPUT_PER_CANDIDATE + (long) OUTPUT_PER_STRATEGY * enabledStrategyIds.size();
+            int batchLimit = (int) Math.clamp((outputTokens - OUTPUT_BATCH_OVERHEAD) / outputPerCandidate,
+                    1, MAX_BATCH_SIZE);
             while (offset < candidates.size() && batch.size() < batchLimit) {
                 var item = candidates.get(offset);
                 batch.add(item);
@@ -288,7 +289,7 @@ final class LevelOneCommand {
             String key = KEYS.get(domain);
             var bucket = json.createArrayNode();
             // An evidence type with no usable rows is left out of the request rather than sent as an empty array.
-            if (stock == null || WITHHELD_FROM_AI.contains(domain)) continue;
+            if (stock == null || key == null) continue;
             for (JsonNode row : stock.path("evidence_by_domain").path(domain.name())) {
                 if (!"SUCCESS".equals(row.path("status").asText()) || row.path("payload").isNull()
                         || row.path("payload").isMissingNode()) continue;
@@ -304,8 +305,7 @@ final class LevelOneCommand {
                         && "REQUEST_TIME".equals(payload.path("observedAtSource").asText());
                 if (!withinCutoff(key, observedAt, retrievedAt, cutoff, realTime, depthRequestTime))
                     continue;
-                boolean marketScope = "NSE".equals(provider)
-                        && (domain == EvidenceDomain.MACRO_AND_ECONOMIC || domain == EvidenceDomain.INSTITUTIONAL_FLOWS);
+                boolean marketScope = "NSE".equals(provider) && domain == EvidenceDomain.INSTITUTIONAL_FLOWS;
                 var envelope = evidence(provider, key, marketScope ? null : symbol,
                         observedAt, retrievedAt, payload, row.path("detail").asText());
                 if (marketScope) {

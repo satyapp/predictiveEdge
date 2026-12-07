@@ -21,19 +21,22 @@ provider.
 
 ### Level 1 system prompt override
 
-Set `PE_AI_LEVEL1_SYSTEM_PROMPT` at application startup. It is the only source of the Level 1 system prompt for
-OpenRouter or Ollama, and the backend does not start without it. For a multiline value, use a single-quoted block in the local Compose `.env` file or a
-PowerShell here-string before starting the backend directly:
+Compose mounts `docs/level1-system-prompt-v1.4.txt` read-only and loads it at startup for either provider.
+For a directly launched backend, set the prompt file path before startup:
 
 ```powershell
-$env:PE_AI_LEVEL1_SYSTEM_PROMPT = @'
-You are the Level 1 advisory analyst for PredictiveEdge NSE equities.
-Use only supplied evidence and return JSON conforming to the response schema.
-'@
+$env:PE_AI_LEVEL1_SYSTEM_PROMPT_FILE = (Resolve-Path 'docs/level1-system-prompt-v1.4.txt').Path
 ```
 
-Keep the prompt in your environment or secret store, not in the repository. The backend continues to apply the versioned schemas and risk checks. Saved runs include
-a prompt fingerprint so POC results can be matched to the exact prompt used.
+The file takes precedence over `PE_AI_LEVEL1_SYSTEM_PROMPT`. To use an inline override in Compose,
+set `PE_AI_LEVEL1_SYSTEM_PROMPT_FILE=` and supply `PE_AI_LEVEL1_SYSTEM_PROMPT`.
+File names follow `level1-system-prompt-v<major>.<minor>.txt`. The file version is recorded as
+`promptVersion`. The request and response contract remains at `schemaVersion: 1.3.0`.
+Saved runs include a fingerprint of the configured prompt text.
+
+Level 1 budgets output separately from input context. The OpenRouter output default is 4,096 tokens.
+The backend leaves room for batch-wide fields and estimates per-candidate output from the number of enabled
+strategies. At 8,192 tokens with three strategies, it sends at most two candidates per request.
 
 ### Level 1 strategy override
 

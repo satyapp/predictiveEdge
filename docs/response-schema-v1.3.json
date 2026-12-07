@@ -287,12 +287,6 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
-                            "chartPatterns": {
-                                "$ref": "#/$defs/assessment"
-                            },
-                            "corporateActions": {
-                                "$ref": "#/$defs/assessment"
-                            },
                             "fundamentalAnalysis": {
                                 "$ref": "#/$defs/assessment"
                             },
@@ -300,9 +294,6 @@
                                 "$ref": "#/$defs/assessment"
                             },
                             "institutionalFlows": {
-                                "$ref": "#/$defs/assessment"
-                            },
-                            "macroAndEconomic": {
                                 "$ref": "#/$defs/assessment"
                             },
                             "marketData": {
