@@ -35,7 +35,7 @@ import org.predictiveedge.intelligence.connector.EvidenceSource;
 import org.predictiveedge.intelligence.connector.HistoricalCandleEvidenceConnector;
 
 class LevelOneCommandTest {
-    private static final String TEST_PROMPT = testPrompt();
+    private static final String TEST_PROMPT = "You are the Level 1 advisory analyst. Return structured JSON.";
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final LevelOneCommand command = new LevelOneCommand(json, TEST_PROMPT);
     private final Instant cutoff = Instant.parse("2026-12-03T05:00:00Z");
@@ -53,7 +53,9 @@ class LevelOneCommandTest {
 
         assertThat(transport.systemPrompt).isEqualTo(prompt);
         assertThat(transport.request.path("promptVersion").asText()).isEqualTo("1.4.0");
-        assertThat(transport.request.path("schemaVersion").asText()).isEqualTo("1.3.0");
+        assertThat(transport.request.path("schemaVersion").asText()).isEqualTo("2.0.0");
+        assertThat(transport.schema.at("/properties/schemaVersion/enum/0").asText()).isEqualTo("2.0.0");
+        assertThat(result.analysis().path("schemaVersion").asText()).isEqualTo("2.0.0");
         assertThat(result.snapshot().path("promptVersion").asText()).isEqualTo("1.4.0");
     }
 
@@ -85,13 +87,14 @@ class LevelOneCommandTest {
     }
 
     @Test
-    void sendsRequestTimedDepthOnlyForFreshLiveRequests() throws Exception {
+    void sendsRequestTimedDepthForTheSelectedLiveDateEvenAfterASlowResponse() throws Exception {
         var input = evidence();
         var domains = (ObjectNode) input.at("/stocks/0/evidence_by_domain");
         var row = domains.putArray("MARKET_DEPTH").addObject().put("source", "FYERS").put("status", "SUCCESS")
-                .put("fetched_at", cutoff.plusSeconds(22).toString());
-        row.putObject("payload").put("observedAt", cutoff.plusSeconds(20).toString())
-                .put("observedAtSource", "REQUEST_TIME").putArray("bids").addObject().put("price", 100);
+                .put("fetched_at", cutoff.plusSeconds(900).toString());
+        var book = row.putObject("payload").put("observedAt", cutoff.plusSeconds(300).toString())
+                .put("observedAtSource", "REQUEST_TIME");
+        book.putArray("bids").addObject().put("price", 100);
         var transport = new FixtureTransport(false);
         String depth = "/stockCandidates/0/evidence/marketDepth";
 
@@ -101,9 +104,47 @@ class LevelOneCommandTest {
         command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false, transport, "test-model", 4096, 65536);
         assertThat(transport.request.at(depth).isMissingNode()).isTrue();
 
-        row.put("fetched_at", cutoff.plusSeconds(61).toString());
+        row.put("fetched_at", cutoff.plusSeconds(87_300).toString());
+        book.put("observedAt", cutoff.plusSeconds(86_400).toString());
         command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
         assertThat(transport.request.at(depth).isMissingNode()).isTrue();
+    }
+
+    @Test
+    void acceptsSlowSameDateLiveEvidenceAndPreservesStoredPreOpenContext() throws Exception {
+        var input = evidence();
+        var domains = (ObjectNode) input.at("/stocks/0/evidence_by_domain");
+        var technical = (ObjectNode) domains.path("TECHNICAL_ANALYSIS").get(0);
+        ((ObjectNode) technical.path("payload")).remove("observedAt");
+        technical.put("fetched_at", cutoff.plusSeconds(900).toString());
+        var preOpen = domains.putArray("PRE_OPEN_ANALYSIS").addObject().put("source", "NSE").put("status", "SUCCESS")
+                .put("fetched_at", cutoff.minusSeconds(3600).toString())
+                .putObject("payload").put("kind", "PRE_OPEN_SEARCH_RESULT").put("trading_date", "2026-12-03");
+        var transport = new FixtureTransport(false);
+        String candidate = "/stockCandidates/0/evidence/";
+
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at("/analysisConfiguration/liveEvidenceToleranceSeconds").isMissingNode()).isTrue();
+        assertThat(transport.request.at("/analysisConfiguration/openingRangeMinutes").asInt()).isEqualTo(15);
+        assertThat(transport.request.at(candidate + "technicalAnalysis/0/observedAt").isNull()).isTrue();
+        assertThat(transport.request.at(candidate + "preOpen/0").isObject()).isTrue();
+
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(candidate + "technicalAnalysis").isMissingNode()).isTrue();
+        assertThat(transport.request.at(candidate + "preOpen/0").isObject()).isTrue();
+
+        ((ObjectNode) technical.path("payload")).put("observedAt", cutoff.plusSeconds(300).toString());
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(candidate + "technicalAnalysis/0").isObject()).isTrue();
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(candidate + "technicalAnalysis").isMissingNode()).isTrue();
+
+        ((ObjectNode) technical.path("payload")).remove("observedAt");
+        technical.put("fetched_at", cutoff.plusSeconds(86_400).toString());
+        preOpen.put("trading_date", "2026-12-02");
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(candidate + "technicalAnalysis").isMissingNode()).isTrue();
+        assertThat(transport.request.at(candidate + "preOpen").isMissingNode()).isTrue();
     }
 
     @Test
@@ -153,6 +194,28 @@ class LevelOneCommandTest {
         assertThat(payload.path("schemaVersion").asText()).isEqualTo("news-intelligence-v1");
         assertThat(payload.path("qualifiedEvents")).hasSize(1);
         assertThat(payload.toString()).doesNotContain("structuredContent", "currentPrice", "description");
+    }
+
+    @Test
+    void sendsNewsPublishedAfterRunStartForLiveAnalysisOnly() throws Exception {
+        var input = evidence();
+        var domains = (ObjectNode) input.at("/stocks/0/evidence_by_domain");
+        String raw = """
+                {"news":[{"postId":902,"NSEcode":"DEMO","pubDate":"2026-12-03 10:35:00",
+                "source":"BSE India","title":"Demo wins major order",
+                "description":"<p>Demo won an order worth ₹500 crore.</p>"}]}
+                """;
+        domains.putArray("NEWS_AND_SENTIMENT").addObject().put("source", "TRENDLYNE").put("status", "SUCCESS")
+                .put("fetched_at", cutoff.plusSeconds(900).toString()).putObject("payload")
+                .putObject("structuredContent").put("result", raw);
+        var transport = new FixtureTransport(false);
+        String news = "/stockCandidates/0/evidence/newsAndSentiment";
+
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(news + "/0/payload/qualifiedEvents")).hasSize(1);
+
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(news).isMissingNode()).isTrue();
     }
 
     @Test
@@ -307,6 +370,7 @@ class LevelOneCommandTest {
         var result = new LevelOneCommand(json, override).analyze(screen(), evidence(),
                 Map.of("DEMO", "LONG_WATCH"), false, transport, "test-model", 4096, 65536);
         assertThat(transport.systemPrompt).isEqualTo(override);
+        assertThat(transport.request.path("promptVersion").asText()).isEqualTo("custom");
         assertThat(result.snapshot().path("promptFingerprint").asText())
                 .isEqualTo(StageOneGoldenCopyFactory.sha256(override));
         assertThat(result.analysis().path("promptFingerprint")).isEqualTo(result.snapshot().path("promptFingerprint"));
@@ -441,7 +505,7 @@ class LevelOneCommandTest {
                 var strategyEvidence = candidate.has("marketData") ? candidate.path("marketData")
                         : candidate.path("historicalAndPredictive");
                 var stock = response.putArray("stockAnalyses").addObject().put("symbol", "DEMO").put("summary", "Fixture");
-                stock.putArray("warnings");
+                stock.putArray("warnings").add("No material warnings identified in the supplied evidence.");
                 stock.putArray("level2ReviewItems");
                 stock.putObject("signalAssessment").put("materialConflict", false).put("extendedEntry", false)
                         .put("liquidityAdequate", true).put("summary", "Fixture");
@@ -495,11 +559,4 @@ class LevelOneCommandTest {
         }
     }
 
-    private static String testPrompt() {
-        try (var stream = LevelOneCommandTest.class.getResourceAsStream("/prompts/level1/test-system-prompt.txt")) {
-            return new String(java.util.Objects.requireNonNull(stream).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-        } catch (java.io.IOException failure) {
-            throw new java.io.UncheckedIOException(failure);
-        }
-    }
 }

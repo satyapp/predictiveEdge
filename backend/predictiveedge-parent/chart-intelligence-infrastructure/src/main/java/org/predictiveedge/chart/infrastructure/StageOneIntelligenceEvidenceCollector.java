@@ -71,6 +71,7 @@ final class StageOneIntelligenceEvidenceCollector {
     static final int DAILY_HISTORY_DAYS = 90;
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
     private static final LocalTime NSE_EQUITY_CLOSE = LocalTime.of(15, 30);
+    private static final Duration SESSION_BAR_LENGTH = Duration.ofMinutes(5);
 
     private final IntelligenceDataConnector connector;
     private final ObjectMapper json;
@@ -131,6 +132,11 @@ final class StageOneIntelligenceEvidenceCollector {
      */
     ObjectNode collect(Collection<String> symbols, Instant cutoff, BrokerContext brokerContext, EvidenceStage stage,
             Map<String, List<Candle>> analysedCandles) {
+        return collect(symbols, cutoff, brokerContext, stage, analysedCandles, false);
+    }
+
+    ObjectNode collect(Collection<String> symbols, Instant cutoff, BrokerContext brokerContext, EvidenceStage stage,
+            Map<String, List<Candle>> analysedCandles, boolean realTime) {
         Objects.requireNonNull(analysedCandles, "Analysed candles are required");
         Objects.requireNonNull(cutoff, "Evidence cutoff is required");
         Objects.requireNonNull(stage, "Evidence stage is required");
@@ -147,12 +153,12 @@ final class StageOneIntelligenceEvidenceCollector {
                 .toList();
         if (distinct.isEmpty()) return root;
         stage.begin(distinct);
-        runParallel(distinct, cutoff, brokerContext, stage, analysedCandles).forEach(stocks::add);
+        runParallel(distinct, cutoff, brokerContext, stage, analysedCandles, realTime).forEach(stocks::add);
         return root;
     }
 
     private List<ObjectNode> runParallel(List<String> symbols, Instant cutoff, BrokerContext brokerContext,
-            EvidenceStage stage, Map<String, List<Candle>> analysedCandles) {
+            EvidenceStage stage, Map<String, List<Candle>> analysedCandles, boolean realTime) {
         Map<EvidenceDomain, ExecutorService> groups = new EnumMap<>(EvidenceDomain.class);
         ExecutorService collators = Executors.newFixedThreadPool(COLLATOR_THREADS, threads("stage1-collator"));
         try {
@@ -165,7 +171,8 @@ final class StageOneIntelligenceEvidenceCollector {
                 Map<EvidenceDomain, CompletableFuture<Void>> writes = new EnumMap<>(EvidenceDomain.class);
                 for (EvidenceDomain domain : FETCHED_DOMAINS) {
                     writes.put(domain, CompletableFuture.runAsync(
-                            () -> fetchAndWrite(symbol, domain, cutoff, brokerContext, analysedCandles.get(symbol), stage),
+                            () -> fetchAndWrite(symbol, domain, cutoff, brokerContext, analysedCandles.get(symbol),
+                                    stage, realTime),
                             groups.get(domain)));
                 }
                 packages.add(CompletableFuture.allOf(writes.values().toArray(CompletableFuture[]::new))
@@ -180,11 +187,11 @@ final class StageOneIntelligenceEvidenceCollector {
     }
 
     private void fetchAndWrite(String symbol, EvidenceDomain domain, Instant cutoff,
-            BrokerContext brokerContext, List<Candle> analysedCandles, EvidenceStage stage) {
+            BrokerContext brokerContext, List<Candle> analysedCandles, EvidenceStage stage, boolean realTime) {
         ArrayNode values = json.createArrayNode();
         List<ProviderEvidence> results = null;
         if (domain == EvidenceDomain.MARKET_DATA) {
-            List<Candle> bars = sessionBars(analysedCandles, cutoff);
+            List<Candle> bars = sessionBars(analysedCandles, cutoff, cutoff, realTime);
             if (!bars.isEmpty()) results = reusedSessionEvidence(domain, bars, cutoff);
         }
         if (results == null) {
@@ -196,7 +203,7 @@ final class StageOneIntelligenceEvidenceCollector {
             results = connector.fetch(domain, new EvidenceQuery(symbol, query(domain, symbol), cutoff, brokerContext,
                     history, Map.of()));
         }
-        results.forEach(value -> values.add(provider(value, cutoff)));
+        results.forEach(value -> values.add(provider(value, cutoff, realTime)));
         stage.write(symbol, domain, values);
     }
 
@@ -266,13 +273,20 @@ final class StageOneIntelligenceEvidenceCollector {
         }
     }
 
-    /** Today's bars among the analysed candles: from the session open, in the cutoff's market date, before the cutoff. */
-    private static List<Candle> sessionBars(List<Candle> candles, Instant cutoff) {
+    /** Live runs pass through the day's bars. File runs preserve their point-in-time view. */
+    private static List<Candle> sessionBars(List<Candle> candles, Instant cutoff, Instant availableBy, boolean realTime) {
         if (candles == null || candles.isEmpty()) return List.of();
-        Instant sessionOpen = cutoff.atZone(MARKET_ZONE).toLocalDate().atTime(9, 15).atZone(MARKET_ZONE).toInstant();
+        LocalDate marketDate = LocalDate.ofInstant(cutoff, MARKET_ZONE);
+        Instant sessionOpen = marketDate.atTime(9, 15).atZone(MARKET_ZONE).toInstant();
         return candles.stream()
-                .filter(candle -> !candle.timestamp().isBefore(sessionOpen) && candle.timestamp().isBefore(cutoff))
+                .filter(candle -> LocalDate.ofInstant(candle.timestamp(), MARKET_ZONE).equals(marketDate))
+                .filter(candle -> realTime || (!candle.timestamp().isBefore(sessionOpen)
+                        && !barEnd(candle).isAfter(availableBy)))
                 .toList();
+    }
+
+    private static Instant barEnd(Candle candle) {
+        return candle.timestamp().plus(SESSION_BAR_LENGTH);
     }
 
     /**
@@ -312,13 +326,17 @@ final class StageOneIntelligenceEvidenceCollector {
     }
 
     /** Five-minute bars as the broker supplied them: [timestamp, open, high, low, close, volume]. */
-    private ObjectNode intradayView(List<Candle> candles) {
+    private ObjectNode intradayView(List<Candle> candles, Instant reference) {
+        if (candles.isEmpty()) return null;
         ObjectNode view = json.createObjectNode();
         view.put("bar_interval", "5M");
-        view.put("bar_format", "[timestamp, open, high, low, close, volume]");
-        view.put("completed_bars", candles.size());
+        view.put("bar_format", "[bar start timestamp, open, high, low, close, volume]");
+        view.put("bar_status_reference", reference.toString());
         var sorted = candles.stream().sorted(Comparator.comparing(Candle::timestamp)).toList();
-        if (!sorted.isEmpty()) view.put("observedAt", sorted.getLast().timestamp().toString());
+        var closed = sorted.stream().map(StageOneIntelligenceEvidenceCollector::barEnd)
+                .filter(end -> !end.isAfter(reference)).toList();
+        view.put("completed_bars", closed.size());
+        if (!closed.isEmpty()) view.put("observedAt", closed.getLast().toString());
         ArrayNode bars = view.putArray("bars");
         sorted.forEach(candle -> bars.addArray()
                 .add(candle.timestamp().toString()).add(candle.open()).add(candle.high()).add(candle.low())
@@ -353,7 +371,7 @@ final class StageOneIntelligenceEvidenceCollector {
                 .atTime(NSE_EQUITY_CLOSE).atZone(MARKET_ZONE).toInstant();
     }
 
-    private ObjectNode provider(ProviderEvidence value, Instant cutoff) {
+    private ObjectNode provider(ProviderEvidence value, Instant cutoff, boolean realTime) {
         ObjectNode evidence = json.createObjectNode();
         evidence.put("domain", value.domain().name());
         evidence.put("source", value.source().name());
@@ -365,10 +383,12 @@ final class StageOneIntelligenceEvidenceCollector {
             List<Candle> candles = rows.stream().map(Candle.class::cast).toList();
             Instant knownBy = cutoff.isBefore(value.fetchedAt()) ? cutoff : value.fetchedAt();
             var payload = value.domain() == EvidenceDomain.MARKET_DATA
-                    ? intradayView(candles) : dailyView(candles, knownBy);
+                    ? intradayView(sessionBars(candles, cutoff, knownBy, realTime),
+                            realTime ? value.fetchedAt() : knownBy)
+                    : dailyView(candles, knownBy);
             if (payload == null) {
                 return evidence.put("status", EvidenceFetchStatus.UNAVAILABLE.name()).putNull("payload")
-                        .put("detail", "No daily candles had completed by the analysis cutoff");
+                        .put("detail", "No candles were available for the selected analysis");
             }
             evidence.set("payload", payload);
         } else evidence.set("payload", json.valueToTree(value.payload()));

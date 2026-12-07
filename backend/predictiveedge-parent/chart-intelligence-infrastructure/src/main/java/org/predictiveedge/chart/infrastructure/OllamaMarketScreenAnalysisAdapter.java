@@ -89,7 +89,7 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
             ObjectNode evidence = null;
             try {
                 evidence = collector.collect(result.ranking().candidates().stream().map(value -> value.symbol()).toList(),
-                        result.analysisCutoff(), brokerContext, stage, analysedCandles);
+                        result.analysisCutoff(), brokerContext, stage, analysedCandles, run != null);
             } catch (IllegalStateException failure) {
                 if (!liveRun(result, run)) throw failure;
                 diagnostics.fail(StockAnalysisViews.FailureStage.EVIDENCE, "EVIDENCE_COLLECTION_FAILED",

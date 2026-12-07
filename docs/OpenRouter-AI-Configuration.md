@@ -21,17 +21,20 @@ provider.
 
 ### Level 1 system prompt override
 
-Compose mounts `docs/level1-system-prompt-v1.4.txt` read-only and loads it at startup for either provider.
+The [Level 1 resources](../backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/prompts/level1/) directory contains the active prompt, request schema, response schema,
+and command defaults. Compose mounts the v1.4 prompt read-only and loads it at startup for either provider.
 For a directly launched backend, set the prompt file path before startup:
 
 ```powershell
-$env:PE_AI_LEVEL1_SYSTEM_PROMPT_FILE = (Resolve-Path 'docs/level1-system-prompt-v1.4.txt').Path
+$env:PE_AI_LEVEL1_SYSTEM_PROMPT_FILE = (Resolve-Path 'backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/prompts/level1/level1-system-prompt-v1.4.txt').Path
 ```
 
 The file takes precedence over `PE_AI_LEVEL1_SYSTEM_PROMPT`. To use an inline override in Compose,
 set `PE_AI_LEVEL1_SYSTEM_PROMPT_FILE=` and supply `PE_AI_LEVEL1_SYSTEM_PROMPT`.
 File names follow `level1-system-prompt-v<major>.<minor>.txt`. The file version is recorded as
-`promptVersion`. The request and response contract remains at `schemaVersion: 1.3.0`.
+`promptVersion`. Inline overrides use `promptVersion: custom`. The request and response schemas
+specify the JSON contract version, currently `2.0.0`, and the backend checks that they agree at startup.
+The major version distinguishes the revised contract from saved `1.3.0` runs, which keep their original version.
 Saved runs include a fingerprint of the configured prompt text.
 
 Level 1 budgets output separately from input context. The OpenRouter output default is 4,096 tokens.

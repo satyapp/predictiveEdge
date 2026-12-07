@@ -130,7 +130,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ./docs/level1-system-prompt-v1.4.txt:/app/prompts/level1-system-prompt-v1.4.txt:ro
+      - ./backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/prompts/level1/level1-system-prompt-v1.4.txt:/app/prompts/level1-system-prompt-v1.4.txt:ro
     depends_on:
       redis:
         condition: service_healthy

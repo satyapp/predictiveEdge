@@ -202,9 +202,12 @@ class StageOneIntelligenceEvidenceCollectorTest {
         var json = new ObjectMapper().registerModule(new JavaTimeModule());
         var bar = new Candle(new Instrument("NSE", "INFY"), Instant.parse("2026-11-14T05:50:00Z"),
                 BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 10L, null);
+        var unfinished = new Candle(bar.instrument(), CUTOFF.minusSeconds(60),
+                bar.open(), bar.high(), bar.low(), bar.close(), bar.volume(), null);
 
         var result = new StageOneIntelligenceEvidenceCollector(connector, json)
-                .collect(List.of("INFY", "TCS"), CUTOFF, null, new InMemoryEvidenceStage(), Map.of("INFY", List.of(bar)));
+                .collect(List.of("INFY", "TCS"), CUTOFF, null, new InMemoryEvidenceStage(),
+                        Map.of("INFY", List.of(bar, unfinished)));
 
         assertThat(connector.calls).doesNotContainKeys("INFY:MARKET_DATA");
         assertThat(connector.calls).containsKeys("TCS:MARKET_DATA", "INFY:HISTORICAL_AND_PREDICTIVE");
@@ -213,7 +216,33 @@ class StageOneIntelligenceEvidenceCollectorTest {
         assertThat(market.get(0).path("status").asText()).isEqualTo("SUCCESS");
         assertThat(market.get(0).at("/payload/bar_interval").asText()).isEqualTo("5M");
         assertThat(market.get(0).at("/payload/bars")).hasSize(1);
+        assertThat(market.get(0).at("/payload/observedAt").asText()).isEqualTo("2026-11-14T05:55:00Z");
         assertThat(market.findValuesAsText("status").subList(1, market.size())).containsOnly("SKIPPED");
+    }
+
+    @Test
+    void passesThroughAllSameDayLiveCandleDetailsIncludingTheOpenBar() {
+        var connector = new RecordingConnector(0);
+        var collector = new StageOneIntelligenceEvidenceCollector(connector, new ObjectMapper());
+        var instrument = new Instrument("NSE", "INFY");
+        var priorDay = new Candle(instrument, CUTOFF.minusSeconds(86_400),
+                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 70L, null);
+        var closed = new Candle(instrument, CUTOFF.minusSeconds(300),
+                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 100L, null);
+        var open = new Candle(instrument, CUTOFF.minusSeconds(60),
+                BigDecimal.valueOf(10), BigDecimal.valueOf(15), BigDecimal.valueOf(9), BigDecimal.valueOf(12),
+                50L, null);
+
+        var result = collector.collect(List.of("INFY"), CUTOFF, null, new InMemoryEvidenceStage(),
+                Map.of("INFY", List.of(priorDay, closed, open)), true);
+
+        var market = result.at("/stocks/0/evidence_by_domain/MARKET_DATA/0/payload");
+        assertThat(market.path("bar_status_reference").asText()).isEqualTo(CUTOFF.toString());
+        assertThat(market.path("completed_bars").asInt()).isEqualTo(1);
+        assertThat(market.path("bars")).hasSize(2);
+        assertThat(market.at("/bars/1").toString())
+                .isEqualTo("[\"" + open.timestamp() + "\",10,15,9,12,50]");
+        assertThat(connector.calls).doesNotContainKeys("INFY:MARKET_DATA");
     }
 
     /** Writes nothing useful and returns a fixed row, so the test can tell whether collation reads the stage. */

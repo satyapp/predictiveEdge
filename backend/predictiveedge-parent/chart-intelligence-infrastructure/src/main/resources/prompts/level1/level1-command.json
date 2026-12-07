@@ -1,22 +1,21 @@
 {
-  "promptVersion": "1.3.0",
-  "schemaVersion": "1.3.0",
+  "openingRangeMinutes": 15,
   "strategyConfiguration": {
     "enabledStrategies": [
       {
         "strategyId": "SUPPORT_RESISTANCE",
         "priority": 1,
-        "instructions": "Check price structure, tested support and resistance, breakout or rejection, volume confirmation and invalidation."
+        "instructions": "Use completed session bars to establish tested levels and volume confirmation. Corroborate with usable technical evidence when available, then check breakout or rejection, retest, and structural invalidation."
       },
       {
         "strategyId": "PREVIOUS_DAY_HIGH_LOW",
         "priority": 2,
-        "instructions": "Use verified prior-session high and low. Check whether price accepts the break or reverses back into the range."
+        "instructions": "Take the high and low from the latest completed prior-session daily candle. Use completed session bars to check acceptance or reversal. Without verified prior-session levels, this strategy is untestable."
       },
       {
         "strategyId": "VWAP_BREAKOUT",
         "priority": 3,
-        "instructions": "Use supplied session VWAP. Check reclaim or breakdown, sustained confirmation and invalidation."
+        "instructions": "Use a valid supplied session VWAP or calculate a bar-based estimate from completed session bars starting at the open. Use the volume-weighted mean of (high + low + close) / 3 and label it as an estimate. Check reclaim or breakdown, volume confirmation and invalidation."
       }
     ],
     "preferMultipleIndependentConfirmations": true,

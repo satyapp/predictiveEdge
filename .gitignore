@@ -35,4 +35,13 @@ docs/architecture/PredictiveEdge_Phase1_Deliverables/
 
 *.tsbuildinfo
 /.tmp
-/backend/predictiveedge-parent/chart-intelligence-infrastructure
+/backend/predictiveedge-parent/chart-intelligence-infrastructure/*
+!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/
+/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/*
+!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/
+/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/*
+!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/
+/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/*
+!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/prompts/
+/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/prompts/*
+!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/prompts/level1/

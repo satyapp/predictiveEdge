@@ -15,6 +15,7 @@ import java.math.BigDecimal;
 import java.math.MathContext;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -25,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
 import org.predictiveedge.chart.application.StockAnalysisViews.Failure;
 import org.predictiveedge.chart.application.StockAnalysisViews.FailureStage;
@@ -32,7 +34,7 @@ import org.predictiveedge.intelligence.connector.EvidenceDomain;
 
 /** Builds, validates and evaluates the v1.3 provider-independent Level 1 command. */
 final class LevelOneCommand {
-    private static final String RESOURCES = "/prompts/level1/v1.3/";
+    private static final String RESOURCES = "/prompts/level1/";
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
     private static final LocalTime SESSION_OPEN = LocalTime.of(9, 15);
     private static final LocalTime SESSION_CLOSE = LocalTime.of(15, 30);
@@ -63,6 +65,8 @@ final class LevelOneCommand {
     private final ObjectMapper json;
     private final ObjectNode template;
     private final String systemPrompt;
+    private final String promptVersion;
+    private final String schemaVersion;
     private final String promptFingerprint;
     private final Set<String> enabledStrategyIds;
     private final ObjectNode responseSchema;
@@ -75,14 +79,14 @@ final class LevelOneCommand {
     }
 
     LevelOneCommand(ObjectMapper json, String systemPromptOverride, String enabledStrategiesOverride) {
-        this(json, systemPromptOverride, enabledStrategiesOverride, "1.3.0");
+        this(json, systemPromptOverride, enabledStrategiesOverride, "custom");
     }
 
     LevelOneCommand(ObjectMapper json, String systemPromptOverride, String enabledStrategiesOverride,
             String promptVersion) {
         this.json = json;
         template = resource("level1-command.json");
-        template.put("promptVersion", promptVersion);
+        this.promptVersion = promptVersion;
         if (systemPromptOverride == null || systemPromptOverride.isBlank())
             throw new IllegalStateException("Level 1 system prompt is not configured. Set PE_AI_LEVEL1_SYSTEM_PROMPT"
                     + " (predictiveedge.ai.level-one.system-prompt).");
@@ -92,10 +96,30 @@ final class LevelOneCommand {
         newsEnricher = new NewsAndSentimentEnricher(json);
         var registry = SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
         var requestSchema = resource("request-schema.json");
+        var versions = requestSchema.at("/properties/schemaVersion/enum");
+        if (versions.size() != 1 || !versions.path(0).isTextual()
+                || !versions.equals(responseSchema.at("/properties/schemaVersion/enum"))) {
+            throw new IllegalStateException("Level 1 request and response schemas must specify the same version");
+        }
+        schemaVersion = versions.get(0).asText();
+        Set<String> evidenceKeys = Set.copyOf(KEYS.values());
+        var requestEvidence = requestSchema.at("/properties/stockCandidates/items/properties/evidence/properties");
+        var responseEvidence = responseSchema.at("/properties/stockAnalyses/items/properties/evidenceAssessment/properties");
+        var requestEvidenceTypes = new HashSet<String>();
+        requestSchema.at("/$defs/evidence/properties/evidenceType/enum").forEach(type -> requestEvidenceTypes.add(type.asText()));
+        if (!requestEvidenceTypes.equals(evidenceKeys)
+                || !evidenceKeys.equals(propertyNames(requestEvidence))
+                || !evidenceKeys.equals(propertyNames(responseEvidence))) {
+            throw new IllegalStateException("Level 1 evidence categories must agree in the request, response and request builder");
+        }
         var strategySchema = registry.getSchema(requestSchema.at("/properties/strategyConfiguration"));
         enabledStrategyIds = configureStrategies(enabledStrategiesOverride, strategySchema);
         requestValidator = registry.getSchema(requestSchema);
         responseValidator = registry.getSchema(responseSchema);
+    }
+
+    private static Set<String> propertyNames(JsonNode properties) {
+        return properties.propertyStream().map(Map.Entry::getKey).collect(Collectors.toSet());
     }
 
     private Set<String> configureStrategies(String override, Schema schema) {
@@ -129,7 +153,7 @@ final class LevelOneCommand {
     }
 
     String version() {
-        return template.path("schemaVersion").asText();
+        return schemaVersion;
     }
 
     Result analyze(MarketScreenHistoricalAnalysisService.Result source, JsonNode collected,
@@ -148,7 +172,7 @@ final class LevelOneCommand {
         String snapshotId = UUID.randomUUID().toString();
         var snapshot = json.createObjectNode();
         snapshot.put("snapshotId", snapshotId);
-        snapshot.put("promptVersion", template.path("promptVersion").asText());
+        snapshot.put("promptVersion", promptVersion);
         snapshot.put("promptFingerprint", promptFingerprint);
         JsonNode frozenEvidence = collected.deepCopy();
         redact(frozenEvidence);
@@ -157,7 +181,7 @@ final class LevelOneCommand {
         var excludedCandidates = snapshot.putArray("excludedCandidates");
 
         var result = json.createObjectNode().put("snapshotId", snapshotId).put("schemaVersion", version())
-                .put("promptVersion", template.path("promptVersion").asText())
+                .put("promptVersion", promptVersion)
                 .put("promptFingerprint", promptFingerprint).put("analysisLevel", "LEVEL_1")
                 .put("analysisStatus", "COMPLETED").put("model", model).put("provider", transport.provider());
         var usage = result.putArray("providerUsage");
@@ -257,8 +281,9 @@ final class LevelOneCommand {
 
     private ObjectNode baseRequest(MarketScreenHistoricalAnalysisService.Result source, Instant cutoff,
             String snapshotId, boolean realTime) {
-        var base = json.createObjectNode().put("snapshotId", snapshotId).put("analysisLevel", "LEVEL_1");
-        for (String key : java.util.List.of("promptVersion", "schemaVersion", "strategyConfiguration",
+        var base = json.createObjectNode().put("snapshotId", snapshotId).put("analysisLevel", "LEVEL_1")
+                .put("promptVersion", promptVersion).put("schemaVersion", schemaVersion);
+        for (String key : java.util.List.of("strategyConfiguration",
                 "riskConfiguration", "scoringConfiguration", "selectionConfiguration")) {
             base.set(key, template.get(key));
         }
@@ -273,6 +298,7 @@ final class LevelOneCommand {
                 .put("analysisCutoffTime", cutoff.toString()).put("timezone", MARKET_ZONE.getId())
                 .put("marketSession", session).put("universe", "NSE_EQUITY")
                 .put("inputSource", realTime ? "REALTIME" : "FILE").put("externalDataRetrievalAllowed", false);
+        config.set("openingRangeMinutes", template.get("openingRangeMinutes"));
         config.putArray("selectedScreeners").add(source.screenType().name());
         config.putArray("allowedDirections").add("LONG").add("SHORT");
         return base;
@@ -281,6 +307,8 @@ final class LevelOneCommand {
     private ObjectNode candidate(ObjectNode base, String symbol, JsonNode stock,
             MarketScreenHistoricalAnalysisService.InstrumentAnalysis analysis, Instant cutoff,
             boolean realTime, int[] nextId, Map<JsonNode, ObjectNode> shared) {
+        LocalDate analysisDate = LocalDate.parse(base.at("/analysisConfiguration/analysisDate").asText());
+        Instant sessionDateEnd = analysisDate.plusDays(1).atStartOfDay(MARKET_ZONE).toInstant();
         var candidate = json.createObjectNode().put("symbol", symbol).put("exchange", "NSE");
         candidate.set("qualifiedScreenerCategories", base.path("analysisConfiguration").get("selectedScreeners"));
         var sharedRefs = candidate.putArray("sharedEvidenceRefs");
@@ -298,12 +326,19 @@ final class LevelOneCommand {
                 Instant observedAt = observedAt(payload);
                 Instant retrievedAt = Instant.parse(row.path("fetched_at").asText());
                 if (domain == EvidenceDomain.NEWS_AND_SENTIMENT) {
-                    payload = newsEnricher.enrich(payload, provider, symbol, cutoff, retrievedAt);
+                    Instant newsAsOf = realTime
+                            ? (retrievedAt.isBefore(sessionDateEnd) ? retrievedAt : sessionDateEnd.minusNanos(1))
+                            : cutoff;
+                    payload = newsEnricher.enrich(payload, provider, symbol, newsAsOf, retrievedAt);
                     observedAt = latestNewsTimestamp(payload);
                 }
                 boolean depthRequestTime = domain == EvidenceDomain.MARKET_DEPTH && "FYERS".equals(provider)
                         && "REQUEST_TIME".equals(payload.path("observedAtSource").asText());
-                if (!withinCutoff(key, observedAt, retrievedAt, cutoff, realTime, depthRequestTime))
+                boolean storedPreOpen = domain == EvidenceDomain.PRE_OPEN_ANALYSIS
+                        && "PRE_OPEN_SEARCH_RESULT".equals(payload.path("kind").asText());
+                if (storedPreOpen && !analysisDate.toString().equals(payload.path("trading_date").asText())) continue;
+                if (!eligibleEvidence(domain, observedAt, retrievedAt, cutoff, analysisDate, realTime,
+                        depthRequestTime, storedPreOpen))
                     continue;
                 boolean marketScope = "NSE".equals(provider) && domain == EvidenceDomain.INSTITUTIONAL_FLOWS;
                 var envelope = evidence(provider, key, marketScope ? null : symbol,
@@ -360,20 +395,19 @@ final class LevelOneCommand {
         return null;
     }
 
-    private static boolean withinCutoff(String key, Instant observedAt, Instant retrievedAt,
-            Instant cutoff, boolean realTime, boolean depthRequestTime) {
-        if (depthRequestTime) {
-            // Live depth is requested after the screener cutoff. The request clock is only a freshness proxy.
-            return realTime && observedAt != null && !observedAt.isAfter(retrievedAt)
-                    && !observedAt.isBefore(cutoff.minusSeconds(60))
-                    && !retrievedAt.isAfter(cutoff.plusSeconds(60));
-        }
+    private static boolean eligibleEvidence(EvidenceDomain domain, Instant observedAt, Instant retrievedAt,
+            Instant cutoff, LocalDate analysisDate, boolean realTime, boolean depthRequestTime, boolean storedPreOpen) {
+        if (depthRequestTime && !realTime) return false;
+        if (storedPreOpen) return realTime || !retrievedAt.isAfter(cutoff);
         if (observedAt != null) {
-            if (observedAt.isAfter(cutoff) || observedAt.isAfter(retrievedAt)) return false;
-            return !"marketDepth".equals(key) || !observedAt.isBefore(cutoff.minusSeconds(60));
+            if (observedAt.isAfter(retrievedAt) || (!realTime && observedAt.isAfter(cutoff))) return false;
+            LocalDate observedDate = LocalDate.ofInstant(observedAt, MARKET_ZONE);
+            return domain == EvidenceDomain.MARKET_DEPTH
+                    ? observedDate.equals(analysisDate) : !observedDate.isAfter(analysisDate);
         }
-        return realTime && !"marketDepth".equals(key) && !retrievedAt.isBefore(cutoff.minusSeconds(60))
-                && !retrievedAt.isAfter(cutoff.plusSeconds(60));
+        // For undated evidence, only a retrieval on the selected market date can anchor it to the live run.
+        return realTime && domain != EvidenceDomain.MARKET_DEPTH
+                && LocalDate.ofInstant(retrievedAt, MARKET_ZONE).equals(analysisDate);
     }
 
     private ObjectNode evidence(String provider, String key, String symbol, Instant observedAt, Instant retrievedAt,
@@ -512,7 +546,7 @@ final class LevelOneCommand {
             var refs = assessment.path("evidenceRefs");
             validateRefs(refs, ids, symbol, "evidenceAssessment." + key);
             String status = assessment.path("status").asText();
-            if (status.isEmpty() || ("ANALYZED".equals(status) && refs.isEmpty())
+            if (status.isEmpty() || (!UNKNOWN_STATUSES.contains(status) && refs.isEmpty())
                     || (UNKNOWN_STATUSES.contains(status) && !"UNKNOWN".equals(assessment.path("signal").asText())))
                 throw new IllegalStateException("Level 1 returned inconsistent evidence coverage");
         }
