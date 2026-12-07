@@ -10,6 +10,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -44,22 +45,22 @@ final class NewsAndSentimentEnricher {
         this.json = json;
     }
 
-    ObjectNode enrich(JsonNode providerPayload, String provider, String symbol, Instant cutoff, Instant retrievedAt) {
+    ObjectNode enrich(JsonNode providerPayload, String provider, String symbol, LocalDate analysisDate,
+            Instant cutoff, Instant retrievedAt) {
         JsonNode decoded = decode(providerPayload);
         List<JsonNode> records = articleRecords(decoded);
         List<Event> events = new ArrayList<>();
         int futureDated = 0;
-        int last24Hours = 0;
-        int last72Hours = 0;
+        int onAnalysisDate = 0;
         for (JsonNode record : records) {
             Instant publishedAt = timestamp(record);
             if (publishedAt == null || publishedAt.isAfter(cutoff) || publishedAt.isAfter(retrievedAt)) {
                 if (publishedAt != null && publishedAt.isAfter(cutoff)) futureDated++;
                 continue;
             }
+            if (!LocalDate.ofInstant(publishedAt, MARKET_ZONE).equals(analysisDate)) continue;
+            onAnalysisDate++;
             long ageHours = Math.max(0, Duration.between(publishedAt, cutoff).toHours());
-            if (ageHours <= 24) last24Hours++;
-            if (ageHours <= 72) last72Hours++;
             Event event = event(record, provider, symbol, cutoff, publishedAt, ageHours);
             if (event != null) events.add(event);
         }
@@ -75,6 +76,7 @@ final class NewsAndSentimentEnricher {
         output.put("provider", provider);
         output.put("scope", "STOCK");
         output.put("symbol", symbol);
+        output.put("publicationDate", analysisDate.toString());
         output.put("asOf", cutoff.toString());
         var qualified = output.putArray("qualifiedEvents");
         var pending = output.putArray("pendingEvents");
@@ -95,14 +97,13 @@ final class NewsAndSentimentEnricher {
 
         var coverage = output.putObject("coverage");
         coverage.put("recordsReceived", records.size());
-        coverage.put("publishedLast24h", last24Hours);
-        coverage.put("publishedLast72h", last72Hours);
+        coverage.put("publishedOnAnalysisDate", onAnalysisDate);
         coverage.put("futureDatedRejected", futureDated);
         coverage.put("duplicatesConsolidated", Math.max(0, events.size() - ranked.size()));
         coverage.put("qualifiedEvents", qualified.size());
         coverage.put("pendingEnrichment", pending.size());
         coverage.put("excludedEvents", excluded);
-        output.put("dataStatus", records.isEmpty() ? "UNAVAILABLE"
+        output.put("dataStatus", onAnalysisDate == 0 ? "UNAVAILABLE"
                 : qualified.isEmpty() && pending.isEmpty() ? "INSUFFICIENT" : pending.isEmpty() ? "COMPLETE" : "PARTIAL");
         output.put("overallSentiment", aggregateSentiment(qualified));
         output.put("freshMaterialCatalystConfirmed", hasFreshMaterialCatalyst(qualified, cutoff));

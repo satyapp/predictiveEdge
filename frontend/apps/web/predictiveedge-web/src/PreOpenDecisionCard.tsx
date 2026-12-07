@@ -98,7 +98,7 @@ export function MarketScreenDecisionCard({ candidate, facts, ranking, screenType
     <div className="evidence-grid">
       <div><small>TECHNICAL EVIDENCE</small><p>EMA20 {price(assessment?.ema20)} · EMA50 {price(assessment?.ema50)} · RSI14 {assessment?.rsi14 == null ? '—' : Number(assessment.rsi14).toFixed(1)} · ATR14 {price(assessment?.atr14)}</p></div>
       <div><small>MARKET / LIQUIDITY EVIDENCE</small><p>Move {assessment ? `${Number(assessment.percentChange).toFixed(2)}%` : '—'} · Volume {number.format(assessment?.screenVolume ?? 0)} · Turnover {money.format(Number(assessment?.screenTurnover ?? 0))} · {facts?.historicalBars ?? 0} historical bars</p></div>
-      <div><small>OLLAMA THESIS</small><p>{candidate.thesis}</p></div>
+      <div><small>OLLAMA THESIS</small><p style={{ whiteSpace: 'pre-line' }}>{candidate.thesis}</p></div>
       <div><small>PRIMARY RISK / KILL CONDITION</small><p>{candidate.risk}</p></div>
     </div>
 

@@ -39,7 +39,7 @@ export type OllamaAnalysis = {
   model: string;
   generatedAt: string;
   invoked: boolean;
-  marketTone: 'BULLISH' | 'BEARISH' | 'MIXED' | 'NO_SETUP';
+  marketTone: 'BULLISH' | 'BEARISH' | 'MIXED' | 'NO_SETUP' | 'UNASSESSED';
   overview: string;
   candidates: OllamaCandidate[];
   cautions: string[];

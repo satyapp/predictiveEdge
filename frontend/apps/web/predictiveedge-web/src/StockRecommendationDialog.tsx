@@ -138,7 +138,7 @@ export function StockRecommendationDialog({ symbol, searchId, accessToken, initi
       {panel==='analysis' && view && <>
         <div className="ss-view-status"><strong>{actions[view.action]}</strong><span>{statuses[view.status]}</span>
           {view.score != null && <span>Setup score {view.score}/100</span>}</div>
-        <p>{view.summary}</p>
+        <p style={{ whiteSpace: 'pre-line' }}>{view.summary}</p>
         {view.screenerAction && <p><strong>Rule-based screener</strong> · {view.screenerAction.replaceAll('_',' ')}</p>}
         {levels.some(([, value]) => value != null) && <dl className="ss-view-levels">{levels.map(([name, value]) =>
           value == null ? null : <div key={name}><dt>{name}</dt><dd>{price.format(value)}</dd></div>)}</dl>}

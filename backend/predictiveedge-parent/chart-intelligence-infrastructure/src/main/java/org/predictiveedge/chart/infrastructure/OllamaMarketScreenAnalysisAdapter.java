@@ -105,19 +105,10 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
             for (JsonNode stock : outcome.analysis().path("stockAnalyses")) {
                 candidates.add(toCandidateInterpretation(stock));
             }
-            var markets = outcome.analysis().path("marketAssessments");
-            String tone = markets.isEmpty() ? "NO_SETUP" : markets.path(0).path("marketTrend").asText();
-            var summaries = new java.util.LinkedHashSet<String>();
-            for (JsonNode market : markets) {
-                if (!tone.equals(market.path("marketTrend").asText())) tone = "MIXED";
-                summaries.add(market.path("summary").asText());
-            }
-            if (summaries.isEmpty() && !candidates.isEmpty()) {
-                candidates.forEach(candidate -> summaries.add(candidate.symbol() + ": " + candidate.thesis()));
-            }
-            String overview = summaries.isEmpty() ? "No candidates were available for Level 1 analysis."
-                    : String.join(" ", summaries);
-            var analysis = new PreOpenOllamaAnalysis(model, clock.instant(), outcome.invoked(), tone,
+            String overview = candidates.isEmpty() ? "No candidates were available for Level 1 analysis."
+                    : candidates.stream().map(candidate -> candidate.symbol() + ": " + candidate.thesis())
+                            .collect(java.util.stream.Collectors.joining(" "));
+            var analysis = new PreOpenOllamaAnalysis(model, clock.instant(), outcome.invoked(), "UNASSESSED",
                     overview, candidates, cautions);
             if (saved != null) {
                 saved.recordAnalyses(analysis);
@@ -167,9 +158,9 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
                     .map(MarketScreenHistoricalAnalysisService.InstrumentAnalysis::assessment).findFirst();
             String summary = assessment.filter(item -> !item.reasons().isEmpty())
                     .map(item -> String.join(" ", item.reasons())).orElse("No usable technical assessment was available.");
-            var stock = stockAnalyses.addObject().put("symbol", symbol).put("summary", summary);
+            var stock = stockAnalyses.addObject().put("symbol", symbol);
             stock.putArray("warnings").add(reason);
-            stock.putObject("recommendation").put("action", "UNAVAILABLE")
+            stock.putObject("recommendation").put("action", "UNAVAILABLE").put("summary", summary)
                     .put("entryTrigger", "No fresh AI recommendation was validated.");
         }
         return new LevelOneCommand.Result(json.createObjectNode().put("analysisCutoff", result.analysisCutoff().toString()),
@@ -184,13 +175,16 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
         var warnings = new ArrayList<String>();
         stock.path("warnings").forEach(value -> warnings.add(value.asText()));
         var evidence = new ArrayList<String>();
-        stock.path("evidenceAssessment").fields().forEachRemaining(item -> evidence.add(item.getKey() + " · "
-                + item.getValue().path("status").asText() + " · " + item.getValue().path("summary").asText()));
+        trade.at("/validity/conditionsMet").forEach(item -> evidence.add(item.asText()));
+        var primaryStrategy = trade.path("primaryStrategy").asText("");
         var strategies = new ArrayList<String>();
-        stock.path("strategyEvaluations").forEach(strategy -> strategies.add(strategy.path("strategyId").asText()
-                + (strategy.path("qualified").asBoolean() ? " · Qualified · " : " · Unqualified · ")
-                + strategy.path("confirmation").asText() + " Risk: " + strategy.path("falseBreakoutRisk").asText()));
-        boolean analysed = analysis.invoked() && stock.has("strategyEvaluations");
+        var matches = trade.path("strategyMatches");
+        for (int index = 0; index < matches.size(); index++) {
+            String strategy = command.strategyIds().get(index);
+            strategies.add(strategy + (matches.get(index).asBoolean() ? " · Confirmed" : " · Not confirmed")
+                    + (strategy.equals(primaryStrategy) ? " · Primary" : ""));
+        }
+        boolean analysed = analysis.invoked() && trade.has("validity") && !stock.has("diagnosticFailure");
         var status = !analysed ? StockAnalysisViews.Status.EVIDENCE_ONLY
                 : warnings.isEmpty() && action != StockAnalysisViews.Action.INSUFFICIENT_DATA
                         ? StockAnalysisViews.Status.COMPLETE : StockAnalysisViews.Status.PARTIAL;
@@ -205,7 +199,7 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
         }
         return new StockAnalysisViews.View(StockAnalysisViews.Horizon.INTRADAY, status, action, candidate.thesis(),
                 candidate.confirmation(), risk, analysed ? analysis.model() : null, analysis.generatedAt(),
-                number(stock.path("setupScore")), actionable ? number(trade.path("entryPrice")) : null,
+                null, actionable ? number(trade.path("entryPrice")) : null,
                 actionable ? number(trade.path("stopLoss")) : null, actionable ? number(trade.path("target1")) : null,
                 actionable ? number(trade.path("target2")) : null, List.copyOf(evidence), List.copyOf(warnings),
                 List.copyOf(strategies), detail, screenerAction);
@@ -228,13 +222,14 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
             String text = warning.asText("");
             if (!text.isBlank()) warnings.add(text);
         });
-        String summary = stock.path("summary").asText();
+        String summary = recommendation.path("summary")
+                .asText(recommendation.at("/validity/explanation").asText(stock.path("summary").asText()));
         String confirmation = recommendation.path("entryTrigger").asText("");
         if (confirmation.isBlank()) {
             // The structured result can lack a trigger when there is no actionable setup.
             confirmation = warnings.isEmpty() ? "No entry trigger was provided." : warnings.getFirst();
         }
-        String risk = warnings.isEmpty() ? stock.path("signalAssessment").path("summary").asText("") :
+        String risk = warnings.isEmpty() ? recommendation.path("invalidationCondition").asText("") :
                 String.join(" ", warnings);
         if (risk.isBlank()) risk = "No candidate-specific risk warning was provided.";
         return new PreOpenOllamaAnalysis.CandidateInterpretation(stock.path("symbol").asText(), stance,

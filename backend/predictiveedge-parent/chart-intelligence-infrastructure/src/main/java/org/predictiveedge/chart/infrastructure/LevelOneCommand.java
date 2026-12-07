@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.networknt.schema.Schema;
 import com.networknt.schema.SchemaRegistry;
@@ -18,11 +17,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -32,7 +32,7 @@ import org.predictiveedge.chart.application.StockAnalysisViews.Failure;
 import org.predictiveedge.chart.application.StockAnalysisViews.FailureStage;
 import org.predictiveedge.intelligence.connector.EvidenceDomain;
 
-/** Builds, validates and evaluates the v1.3 provider-independent Level 1 command. */
+/** Builds, validates and evaluates the provider-independent Level 1 command. */
 final class LevelOneCommand {
     private static final String RESOURCES = "/prompts/level1/";
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
@@ -42,12 +42,6 @@ final class LevelOneCommand {
     private static final int REQUEST_OVERHEAD = 256;
     private static final int OUTPUT_BATCH_OVERHEAD = 512;
     private static final int OUTPUT_PER_CANDIDATE = 2200;
-    private static final int OUTPUT_PER_STRATEGY = 300;
-    private static final Set<String> UNKNOWN_STATUSES = Set.of("MISSING", "STALE", "INVALID", "NOT_APPLICABLE");
-    /**
-     * Important but not mandatory. A candidate is still analysed when these are missing; the recommendation is then
-     * marked PARTIAL. Only ANALYZED or CONFLICTING for all of them makes the coverage COMPLETE.
-     */
     private static final Set<String> IMPORTANT_EVIDENCE = Set.of("preOpen", "marketData",
             "historicalAndPredictive", "technicalAnalysis", "marketDepth");
     private static final Set<String> CREDENTIAL_FIELDS = Set.of("apikey", "accesstoken", "refreshtoken",
@@ -55,7 +49,6 @@ final class LevelOneCommand {
     private static final Map<EvidenceDomain, String> KEYS = Map.ofEntries(
             Map.entry(EvidenceDomain.FUNDAMENTAL_ANALYSIS, "fundamentalAnalysis"),
             Map.entry(EvidenceDomain.HISTORICAL_AND_PREDICTIVE, "historicalAndPredictive"),
-            Map.entry(EvidenceDomain.INSTITUTIONAL_FLOWS, "institutionalFlows"),
             Map.entry(EvidenceDomain.MARKET_DATA, "marketData"),
             Map.entry(EvidenceDomain.MARKET_DEPTH, "marketDepth"),
             Map.entry(EvidenceDomain.NEWS_AND_SENTIMENT, "newsAndSentiment"),
@@ -68,7 +61,7 @@ final class LevelOneCommand {
     private final String promptVersion;
     private final String schemaVersion;
     private final String promptFingerprint;
-    private final Set<String> enabledStrategyIds;
+    private final List<String> strategyIds;
     private final ObjectNode responseSchema;
     private final Schema requestValidator;
     private final Schema responseValidator;
@@ -104,16 +97,14 @@ final class LevelOneCommand {
         schemaVersion = versions.get(0).asText();
         Set<String> evidenceKeys = Set.copyOf(KEYS.values());
         var requestEvidence = requestSchema.at("/properties/stockCandidates/items/properties/evidence/properties");
-        var responseEvidence = responseSchema.at("/properties/stockAnalyses/items/properties/evidenceAssessment/properties");
         var requestEvidenceTypes = new HashSet<String>();
         requestSchema.at("/$defs/evidence/properties/evidenceType/enum").forEach(type -> requestEvidenceTypes.add(type.asText()));
         if (!requestEvidenceTypes.equals(evidenceKeys)
-                || !evidenceKeys.equals(propertyNames(requestEvidence))
-                || !evidenceKeys.equals(propertyNames(responseEvidence))) {
-            throw new IllegalStateException("Level 1 evidence categories must agree in the request, response and request builder");
+                || !evidenceKeys.equals(propertyNames(requestEvidence))) {
+            throw new IllegalStateException("Level 1 evidence categories must agree in the request schema and builder");
         }
         var strategySchema = registry.getSchema(requestSchema.at("/properties/strategyConfiguration"));
-        enabledStrategyIds = configureStrategies(enabledStrategiesOverride, strategySchema);
+        strategyIds = configureStrategies(enabledStrategiesOverride, strategySchema);
         requestValidator = registry.getSchema(requestSchema);
         responseValidator = registry.getSchema(responseSchema);
     }
@@ -122,7 +113,7 @@ final class LevelOneCommand {
         return properties.propertyStream().map(Map.Entry::getKey).collect(Collectors.toSet());
     }
 
-    private Set<String> configureStrategies(String override, Schema schema) {
+    private List<String> configureStrategies(String override, Schema schema) {
         var configuration = (ObjectNode) template.get("strategyConfiguration");
         if (override != null && !override.isBlank()) {
             try {
@@ -136,20 +127,21 @@ final class LevelOneCommand {
             throw new IllegalArgumentException(
                     "Level 1 requires at least one strategy with an uppercase ID, positive priority, and instructions");
         }
-        var ids = new HashSet<String>();
-        var stockProperties = responseSchema.at("/properties/stockAnalyses/items/properties");
-        var evaluationIds = ((ObjectNode) stockProperties.at("/strategyEvaluations/items/properties/strategyId"))
-                .putArray("enum");
-        var primaryIds = ((ObjectNode) stockProperties.at("/recommendation/properties/primaryStrategy"))
-                .putArray("enum");
+        var ids = new LinkedHashSet<String>();
+        var recommendation = responseSchema.at("/properties/stockAnalyses/items/properties/recommendation/properties");
+        var primaryIds = ((ObjectNode) recommendation.path("primaryStrategy")).putArray("enum");
         for (JsonNode strategy : configuration.get("enabledStrategies")) {
             String id = strategy.get("strategyId").asText();
             if (!ids.add(id)) throw new IllegalArgumentException("Level 1 strategy IDs must be unique");
-            evaluationIds.add(id);
             primaryIds.add(id);
         }
         primaryIds.addNull();
-        return Set.copyOf(ids);
+        ((ObjectNode) recommendation.path("strategyMatches")).put("minItems", ids.size()).put("maxItems", ids.size());
+        return List.copyOf(ids);
+    }
+
+    List<String> strategyIds() {
+        return strategyIds;
     }
 
     String version() {
@@ -176,6 +168,11 @@ final class LevelOneCommand {
         snapshot.put("promptFingerprint", promptFingerprint);
         JsonNode frozenEvidence = collected.deepCopy();
         redact(frozenEvidence);
+        // Level 2 receives this snapshot. Its news input is the filtered candidate evidence in the requests.
+        frozenEvidence.path("stocks").forEach(stock -> {
+            if (stock.path("evidence_by_domain") instanceof ObjectNode domains)
+                domains.remove(List.of(EvidenceDomain.INSTITUTIONAL_FLOWS.name(), EvidenceDomain.NEWS_AND_SENTIMENT.name()));
+        });
         snapshot.set("collectedEvidence", frozenEvidence);
         var requests = snapshot.putArray("requests");
         var excludedCandidates = snapshot.putArray("excludedCandidates");
@@ -185,11 +182,11 @@ final class LevelOneCommand {
                 .put("promptFingerprint", promptFingerprint).put("analysisLevel", "LEVEL_1")
                 .put("analysisStatus", "COMPLETED").put("model", model).put("provider", transport.provider());
         var usage = result.putArray("providerUsage");
-        var markets = result.putArray("marketAssessments");
+        var strategyOrder = result.putArray("strategyOrder");
+        strategyIds.forEach(strategyOrder::add);
         var warnings = result.putArray("warnings");
         var bySymbol = new LinkedHashMap<String, ObjectNode>();
         var candidates = json.createArrayNode();
-        var shared = new LinkedHashMap<JsonNode, ObjectNode>();
         var stocks = new HashMap<String, JsonNode>();
         collected.path("stocks").forEach(stock -> stocks.put(stock.path("symbol").asText(), stock));
         var analyses = new HashMap<String, MarketScreenHistoricalAnalysisService.InstrumentAnalysis>();
@@ -200,8 +197,7 @@ final class LevelOneCommand {
         for (var entry : stances.entrySet()) {
             String symbol = entry.getKey();
             var analysis = analyses.get(symbol);
-            var candidate = candidate(base, symbol, stocks.get(symbol), analysis,
-                    cutoff, realTime, nextEvidenceId, shared);
+            var candidate = candidate(base, symbol, stocks.get(symbol), cutoff, realTime, nextEvidenceId);
             if ("INSUFFICIENT_EVIDENCE".equals(entry.getValue())) {
                 excludedCandidates.add(candidate);
                 String reason = analysis == null || analysis.assessment().reasons().isEmpty()
@@ -227,13 +223,12 @@ final class LevelOneCommand {
             ObjectNode request = null;
             String requestJson = null;
             String requestId = UUID.randomUUID().toString();
-            long outputPerCandidate = OUTPUT_PER_CANDIDATE + (long) OUTPUT_PER_STRATEGY * enabledStrategyIds.size();
-            int batchLimit = (int) Math.clamp((outputTokens - OUTPUT_BATCH_OVERHEAD) / outputPerCandidate,
+            int batchLimit = (int) Math.clamp((outputTokens - OUTPUT_BATCH_OVERHEAD) / OUTPUT_PER_CANDIDATE,
                     1, MAX_BATCH_SIZE);
             while (offset < candidates.size() && batch.size() < batchLimit) {
                 var item = candidates.get(offset);
                 batch.add(item);
-                var trial = batchRequest(base, requestId, batch, shared);
+                var trial = batchRequest(base, requestId, batch);
                 String trialJson = write(trial);
                 if (bytes(trialJson) > allowance) {
                     batch.remove(batch.size() - 1);
@@ -269,7 +264,6 @@ final class LevelOneCommand {
                         outputTokens, usage, bySymbol, diagnostics);
             }
             requests.add(request);
-            markets.add(response.get("marketAssessment"));
             response.path("warnings").forEach(warnings::add);
         }
 
@@ -284,7 +278,7 @@ final class LevelOneCommand {
         var base = json.createObjectNode().put("snapshotId", snapshotId).put("analysisLevel", "LEVEL_1")
                 .put("promptVersion", promptVersion).put("schemaVersion", schemaVersion);
         for (String key : java.util.List.of("strategyConfiguration",
-                "riskConfiguration", "scoringConfiguration", "selectionConfiguration")) {
+                "riskConfiguration", "selectionConfiguration")) {
             base.set(key, template.get(key));
         }
         var marketTime = cutoff.atZone(MARKET_ZONE);
@@ -304,14 +298,13 @@ final class LevelOneCommand {
         return base;
     }
 
-    private ObjectNode candidate(ObjectNode base, String symbol, JsonNode stock,
-            MarketScreenHistoricalAnalysisService.InstrumentAnalysis analysis, Instant cutoff,
-            boolean realTime, int[] nextId, Map<JsonNode, ObjectNode> shared) {
+    private ObjectNode candidate(ObjectNode base, String symbol, JsonNode stock, Instant cutoff,
+            boolean realTime, int[] nextId) {
         LocalDate analysisDate = LocalDate.parse(base.at("/analysisConfiguration/analysisDate").asText());
         Instant sessionDateEnd = analysisDate.plusDays(1).atStartOfDay(MARKET_ZONE).toInstant();
         var candidate = json.createObjectNode().put("symbol", symbol).put("exchange", "NSE");
         candidate.set("qualifiedScreenerCategories", base.path("analysisConfiguration").get("selectedScreeners"));
-        var sharedRefs = candidate.putArray("sharedEvidenceRefs");
+        candidate.putArray("sharedEvidenceRefs");
         var evidence = candidate.putObject("evidence");
         for (var domain : EvidenceDomain.values()) {
             String key = KEYS.get(domain);
@@ -329,7 +322,7 @@ final class LevelOneCommand {
                     Instant newsAsOf = realTime
                             ? (retrievedAt.isBefore(sessionDateEnd) ? retrievedAt : sessionDateEnd.minusNanos(1))
                             : cutoff;
-                    payload = newsEnricher.enrich(payload, provider, symbol, newsAsOf, retrievedAt);
+                    payload = newsEnricher.enrich(payload, provider, symbol, analysisDate, newsAsOf, retrievedAt);
                     observedAt = latestNewsTimestamp(payload);
                 }
                 boolean depthRequestTime = domain == EvidenceDomain.MARKET_DEPTH && "FYERS".equals(provider)
@@ -340,34 +333,15 @@ final class LevelOneCommand {
                 if (!eligibleEvidence(domain, observedAt, retrievedAt, cutoff, analysisDate, realTime,
                         depthRequestTime, storedPreOpen))
                     continue;
-                boolean marketScope = "NSE".equals(provider) && domain == EvidenceDomain.INSTITUTIONAL_FLOWS;
-                var envelope = evidence(provider, key, marketScope ? null : symbol,
+                var envelope = evidence(provider, key, symbol,
                         observedAt, retrievedAt, payload, row.path("detail").asText());
-                if (marketScope) {
-                    var identity = envelope.deepCopy();
-                    identity.remove("retrievedAt");
-                    var reused = shared.computeIfAbsent(identity,
-                            ignored -> envelope.put("evidenceId", "E" + nextId[0]++));
-                    sharedRefs.add(reused.path("evidenceId").asText());
-                } else {
-                    bucket.add(envelope.put("evidenceId", "E" + nextId[0]++));
-                }
+                bucket.add(envelope.put("evidenceId", "E" + nextId[0]++));
             }
             if (!bucket.isEmpty()) evidence.set(key, bucket);
         }
         // Only evidence from broker and external providers is sent to the AI. Our own screener observation and
         // technical assessment are not, so the AI sees the same inputs the screener used only through provider data.
         return candidate;
-    }
-
-    /** Marks the recommendation PARTIAL when any important evidence is not ANALYZED or CONFLICTING. */
-    private static void markEvidenceCoverage(ObjectNode stock) {
-        boolean complete = IMPORTANT_EVIDENCE.stream().allMatch(key -> {
-            String status = stock.path("evidenceAssessment").path(key).path("status").asText();
-            return "ANALYZED".equals(status) || "CONFLICTING".equals(status);
-        });
-        if (stock.path("recommendation").isObject())
-            ((ObjectNode) stock.path("recommendation")).put("evidenceCoverage", complete ? "COMPLETE" : "PARTIAL");
     }
 
     private static Instant latestNewsTimestamp(JsonNode payload) {
@@ -413,7 +387,7 @@ final class LevelOneCommand {
     private ObjectNode evidence(String provider, String key, String symbol, Instant observedAt, Instant retrievedAt,
             JsonNode payload, String detail) {
         var evidence = json.createObjectNode().put("provider", provider).put("evidenceType", key)
-                .put("scope", symbol == null ? "MARKET" : "STOCK").put("symbol", symbol)
+                .put("scope", "STOCK").put("symbol", symbol)
                 .put("observedAt", observedAt == null ? null : observedAt.toString())
                 .put("retrievedAt", retrievedAt.toString()).put("detail", detail);
         JsonNode copy = payload.deepCopy();
@@ -436,14 +410,10 @@ final class LevelOneCommand {
         }
     }
 
-    private ObjectNode batchRequest(ObjectNode base, String requestId, ArrayNode batch,
-            Map<JsonNode, ObjectNode> shared) {
+    private ObjectNode batchRequest(ObjectNode base, String requestId, ArrayNode batch) {
         var request = base.deepCopy().put("requestId", requestId);
         request.set("stockCandidates", batch);
-        var used = new HashSet<String>();
-        batch.forEach(stock -> stock.path("sharedEvidenceRefs").forEach(ref -> used.add(ref.asText())));
-        var common = request.putArray("sharedEvidence");
-        shared.values().stream().filter(item -> used.contains(item.path("evidenceId").asText())).forEach(common::add);
+        request.putArray("sharedEvidence");
         return request;
     }
 
@@ -511,77 +481,13 @@ final class LevelOneCommand {
             String symbol = item.path("symbol").asText();
             JsonNode input = expected.remove(symbol);
             if (input == null) throw new IllegalStateException("Level 1 returned an unexpected or duplicate candidate");
-            validateCoverage(item, input, request.path("sharedEvidence"));
             var result = (ObjectNode) item;
             result.set("qualifiedScreenerCategories", input.get("qualifiedScreenerCategories"));
-            applyRisk(result, request.path("analysisConfiguration"));
-            markEvidenceCoverage(result);
+            applyRisk(result, input.path("evidence"), request.path("analysisConfiguration"));
             validated.put(symbol, result);
         }
         if (!expected.isEmpty()) throw new IllegalStateException("Level 1 omitted one or more candidates");
         bySymbol.putAll(validated);
-    }
-
-    private void validateCoverage(JsonNode item, JsonNode input, JsonNode shared) {
-        String symbol = input.path("symbol").asText();
-        var allowedRefs = new HashMap<String, Set<String>>();
-        var sharedIds = new HashSet<String>();
-        var coverage = item.path("evidenceAssessment").isObject()
-                ? (ObjectNode) item.path("evidenceAssessment") : ((ObjectNode) item).putObject("evidenceAssessment");
-        input.path("sharedEvidenceRefs").forEach(ref -> sharedIds.add(ref.asText()));
-        for (String key : KEYS.values()) {
-            var ids = new HashSet<String>();
-            input.path("evidence").path(key).forEach(e -> ids.add(e.path("evidenceId").asText()));
-            for (JsonNode evidence : shared) {
-                String id = evidence.path("evidenceId").asText();
-                if (sharedIds.contains(id) && key.equals(evidence.path("evidenceType").asText())) ids.add(id);
-            }
-            allowedRefs.put(key, ids);
-            if (ids.isEmpty()) {
-                // Not supplied in the request: the system records it, so the model's entry is replaced here.
-                coverage.set(key, notSuppliedCoverage());
-                continue;
-            }
-            var assessment = item.path("evidenceAssessment").path(key);
-            var refs = assessment.path("evidenceRefs");
-            validateRefs(refs, ids, symbol, "evidenceAssessment." + key);
-            String status = assessment.path("status").asText();
-            if (status.isEmpty() || (!UNKNOWN_STATUSES.contains(status) && refs.isEmpty())
-                    || (UNKNOWN_STATUSES.contains(status) && !"UNKNOWN".equals(assessment.path("signal").asText())))
-                throw new IllegalStateException("Level 1 returned inconsistent evidence coverage");
-        }
-        var allRefs = new HashSet<String>();
-        allowedRefs.values().forEach(allRefs::addAll);
-        var pending = new HashSet<>(enabledStrategyIds);
-        item.path("strategyEvaluations").forEach(strategy -> {
-            if (!pending.remove(strategy.path("strategyId").asText()))
-                throw new IllegalStateException("Level 1 returned an unexpected or duplicate strategy evaluation");
-            var refs = strategy.path("evidenceRefs");
-            validateRefs(refs, allRefs, symbol, "strategy " + strategy.path("strategyId").asText());
-            if (strategy.path("qualified").asBoolean() && refs.isEmpty())
-                throw new IllegalStateException("Qualified strategy has no supporting evidence");
-        });
-        if (!pending.isEmpty()) throw new IllegalStateException("Level 1 omitted a strategy evaluation");
-    }
-
-    private static void validateRefs(JsonNode refs, Set<String> allowed, String symbol, String field) {
-        for (JsonNode ref : refs) {
-            if (!allowed.contains(ref.asText()))
-                throw invalidCitation(symbol, field, allowed);
-        }
-    }
-
-    private static ResponseCorrectionException invalidCitation(String symbol, String field, Set<String> allowed) {
-        String permitted = allowed.isEmpty() ? "Use an empty evidenceRefs array for this field."
-                : "For this field, choose relevant IDs only from: "
-                        + String.join(", ", allowed.stream().sorted().toList()) + ".";
-        return new ResponseCorrectionException(
-                "Level 1 returned an unresolved or out-of-scope evidence reference for " + symbol + " in " + field,
-                "The previous reply had an invalid evidence citation for " + symbol + " in " + field + ". " + permitted
-                + " In every evidenceRefs array, copy only exact evidenceId values from the request. "
-                + "Use candidate evidence and shared evidence that candidate references. "
-                + "For an evidence assessment, cite only IDs in its own category. "
-                + "Reassess any conclusion that lacks support and preserve all required fields.");
     }
 
     private static final class ResponseCorrectionException extends IllegalStateException {
@@ -597,30 +503,19 @@ final class LevelOneCommand {
         }
     }
 
-    private void applyRisk(ObjectNode stock, JsonNode configuration) {
+    private void applyRisk(ObjectNode stock, JsonNode evidence, JsonNode configuration) {
         var trade = (ObjectNode) stock.get("recommendation");
         String action = trade.path("action").asText();
         var risk = template.path("riskConfiguration");
-        var weights = template.path("scoringConfiguration");
-        BigDecimal score = BigDecimal.ZERO;
-        var fields = weights.fields();
-        while (fields.hasNext()) {
-            var weight = fields.next();
-            score = score.add(weight.getValue().decimalValue()
-                    .multiply(stock.path("scoreBreakdown").path(weight.getKey()).decimalValue()).movePointLeft(2));
-        }
-        stock.put("setupScore", score);
-        stock.put("confidenceClassification", score.compareTo(BigDecimal.valueOf(90)) >= 0 ? "EXCEPTIONAL"
-                : score.compareTo(BigDecimal.valueOf(80)) >= 0 ? "STRONG"
-                : score.compareTo(BigDecimal.valueOf(75)) >= 0 ? "ACCEPTABLE"
-                : score.compareTo(BigDecimal.valueOf(60)) >= 0 ? "WEAK" : "POOR");
         trade.put("executionEligible", false).put("status", "NOT_QUALIFIED");
         trade.putNull("netRewardRiskRatio").putNull("quantity").putNull("rewardRiskRatioTarget1")
                 .putNull("rewardRiskRatioTarget2").putNull("riskPerShare").putNull("rewardPerShareTarget1")
                 .putNull("rewardPerShareTarget2");
-        if (!"BUY".equals(action) && !"SELL".equals(action)) return;
-        if ("REALTIME".equals(configuration.path("inputSource").asText())
-                && !"REGULAR".equals(configuration.path("marketSession").asText())) {
+        if (!"BUY".equals(action) && !"SELL".equals(action)) {
+            clearTradeLevels(trade);
+            return;
+        }
+        if (!"REGULAR".equals(configuration.path("marketSession").asText())) {
             reject(stock, trade, "WAIT", "Awaiting same-session confirmation during regular market hours.");
             return;
         }
@@ -631,15 +526,20 @@ final class LevelOneCommand {
         }
         boolean buy = "BUY".equals(action);
         String direction = buy ? "LONG" : "SHORT";
-        var signals = stock.path("signalAssessment");
         if (!direction.equals(trade.path("direction").asText())
-                || signals.path("materialConflict").asBoolean() || !signals.path("liquidityAdequate").asBoolean()
-                || trade.path("entryTrigger").asText().isBlank() || !qualifiedStrategy(stock, trade, direction)) {
-            reject(stock, trade, "NO_TRADE", "Setup failed direction, strategy, conflict or liquidity checks.");
+                || !trade.path("primaryStrategy").isTextual()
+                || trade.path("invalidationCondition").asText().isBlank()) {
+            reject(stock, trade, "NO_TRADE", "Direction, primary strategy or invalidation is missing or inconsistent.");
             return;
         }
-        if (signals.path("extendedEntry").asBoolean() || score.compareTo(risk.path("minimumSetupScore").decimalValue()) < 0) {
-            reject(stock, trade, "WAIT", "Entry is extended or the setup score is below the configured minimum.");
+        int primaryIndex = strategyIds.indexOf(trade.path("primaryStrategy").asText());
+        if (!trade.path("strategyMatches").path(primaryIndex).asBoolean()) {
+            reject(stock, trade, "NO_TRADE", "The selected primary strategy did not confirm the proposed setup.");
+            return;
+        }
+        if (evidence.path("marketData").isEmpty() || evidence.path("historicalAndPredictive").isEmpty()
+                || evidence.path("technicalAnalysis").isEmpty()) {
+            reject(stock, trade, "INSUFFICIENT_DATA", "Market data, daily history and technical evidence are required for a trade idea.");
             return;
         }
         BigDecimal low = price(trade.path("entryRange").path("minimum"));
@@ -654,11 +554,6 @@ final class LevelOneCommand {
                 || (buy ? stop.compareTo(low) >= 0 || target2.compareTo(target1) < 0
                         : stop.compareTo(high) <= 0 || target2.compareTo(target1) > 0)) {
             reject(stock, trade, "NO_TRADE", "Invalid entry range, stop or targets.");
-            return;
-        }
-        String timingFault = timingFault(trade, configuration);
-        if (timingFault != null) {
-            reject(stock, trade, "NO_TRADE", timingFault);
             return;
         }
         if (trade.path("validity").path("explanation").asText().isBlank()
@@ -681,7 +576,7 @@ final class LevelOneCommand {
         if (risk.path("includeTradingCosts").asBoolean()) {
             var costBps = risk.path("estimatedRoundTripCostBps");
             if (!costBps.isNumber()) {
-                ((ArrayNode) stock.get("warnings")).add("Transaction costs and net reward-to-risk require backend validation.");
+                stock.withArray("warnings").add("Transaction costs and net reward-to-risk require backend validation.");
                 return;
             }
             BigDecimal cost = worstEntry.multiply(costBps.decimalValue()).movePointLeft(4);
@@ -704,48 +599,22 @@ final class LevelOneCommand {
                 || price(trade.path("target1")) == null || price(trade.path("target2")) == null;
     }
 
-    /** Returns why the proposed entry timing is unusable, or null when it is valid for the remaining session. */
-    private static String timingFault(JsonNode trade, JsonNode configuration) {
-        var timing = trade.path("timing");
-        LocalTime cutoff = clock(timing.path("newEntryCutoff"));
-        LocalTime squareOff = clock(timing.path("squareOffTime"));
-        if (cutoff == null || squareOff == null) {
-            return "The new-entry cutoff or square-off time is missing or not an IST HH:mm time.";
-        }
-        if (timing.path("favorableConditions").isEmpty()) {
-            return "No favorable conditions were given for the entry.";
-        }
-        if (cutoff.isBefore(SESSION_OPEN) || !cutoff.isBefore(SESSION_CLOSE)
-                || !squareOff.isAfter(cutoff) || squareOff.isAfter(SESSION_CLOSE)) {
-            return "The new-entry cutoff and square-off time must fall in the regular session, in that order.";
-        }
-        LocalTime now = Instant.parse(configuration.path("analysisCutoffTime").asText()).atZone(MARKET_ZONE).toLocalTime();
-        if (!cutoff.isAfter(now)) {
-            return "No entry window remains: the new-entry cutoff is not after the analysis time.";
-        }
-        return null;
-    }
-
-    private static LocalTime clock(JsonNode value) {
-        return value.isTextual() && value.asText().matches("([01]\\d|2[0-3]):[0-5]\\d")
-                ? LocalTime.parse(value.asText()) : null;
-    }
-
-    private static boolean qualifiedStrategy(JsonNode stock, JsonNode trade, String direction) {
-        for (JsonNode strategy : stock.path("strategyEvaluations")) {
-            if (strategy.path("qualified").asBoolean() && direction.equals(strategy.path("direction").asText())
-                    && strategy.path("strategyId").equals(trade.path("primaryStrategy"))) return true;
-        }
-        return false;
-    }
-
     private static BigDecimal price(JsonNode value) {
         return value.isNumber() && value.decimalValue().signum() > 0 ? value.decimalValue() : null;
     }
 
     private static void reject(ObjectNode stock, ObjectNode trade, String action, String reason) {
-        trade.put("action", action);
-        ((ArrayNode) stock.get("warnings")).add(reason);
+        trade.put("action", action).put("direction", "NEUTRAL").putNull("primaryStrategy");
+        clearTradeLevels(trade);
+        trade.put("entryTrigger", reason);
+        trade.put("summary", reason);
+        ((ObjectNode) trade.get("validity")).put("explanation", reason);
+        stock.withArray("warnings").add(reason);
+    }
+
+    private static void clearTradeLevels(ObjectNode trade) {
+        trade.putNull("entryPrice").putNull("stopLoss").putNull("target1").putNull("target2");
+        trade.putObject("entryRange").putNull("minimum").putNull("maximum");
     }
 
     private ObjectNode excluded(JsonNode input, String reason, FailureStage stage, String code) {
@@ -755,24 +624,12 @@ final class LevelOneCommand {
         return result;
     }
 
-    private static ObjectNode notSuppliedCoverage() {
-        var row = JsonNodeFactory.instance.objectNode();
-        row.put("status", "MISSING").put("signal", "UNKNOWN").put("impact", "UNKNOWN")
-                .put("summary", "No evidence of this type was supplied.");
-        row.putArray("evidenceRefs");
-        return row;
-    }
-
     private ObjectNode insufficient(JsonNode input, String reason) {
-        var result = json.createObjectNode().put("symbol", input.path("symbol").asText()).put("summary", reason);
+        var result = json.createObjectNode().put("symbol", input.path("symbol").asText());
         result.set("qualifiedScreenerCategories", input.get("qualifiedScreenerCategories"));
-        result.putObject("recommendation").put("action", "INSUFFICIENT_DATA").put("executionEligible", false)
+        result.putObject("recommendation").put("action", "INSUFFICIENT_DATA").put("summary", reason).put("executionEligible", false)
                 .put("status", "NOT_QUALIFIED");
         result.putArray("warnings").add(reason);
-        var coverage = result.putObject("evidenceAssessment");
-        KEYS.values().forEach(key -> coverage.putObject(key)
-                .put("status", input.path("evidence").path(key).isEmpty() ? "MISSING" : "NOT_APPLICABLE")
-                .put("signal", "UNKNOWN").put("impact", "UNKNOWN").put("summary", reason).putArray("evidenceRefs"));
         return result;
     }
 
@@ -787,8 +644,8 @@ final class LevelOneCommand {
         stocks.values().forEach(stock -> counts.merge(stock.path("recommendation").path("action").asText(), 1, Integer::sum));
         counts.forEach(summary::put);
         stocks.values().stream().filter(stock -> "CONDITIONAL".equals(stock.path("recommendation").path("status").asText()))
-                .sorted(Comparator.<ObjectNode, BigDecimal>comparing(stock -> stock.path("setupScore").decimalValue())
-                        .thenComparing(stock -> stock.path("recommendation").path("rewardRiskRatioTarget1").decimalValue())
+                .sorted(Comparator.<ObjectNode, BigDecimal>comparing(stock ->
+                                stock.path("recommendation").path("rewardRiskRatioTarget1").decimalValue())
                         .reversed().thenComparing(stock -> stock.path("symbol").asText()))
                 .forEach(stock -> {
                     String category = stock.path("qualifiedScreenerCategories").path(0).asText();
@@ -796,7 +653,7 @@ final class LevelOneCommand {
                         categories.merge(category, 1, Integer::sum);
                         int rank = opportunities.size() + 1;
                         opportunities.addObject().put("symbol", stock.path("symbol").asText())
-                                .put("preliminaryRank", rank).put("setupScore", stock.path("setupScore").decimalValue())
+                                .put("preliminaryRank", rank)
                                 .put("action", stock.path("recommendation").path("action").asText());
                     }
                 });

@@ -10,7 +10,7 @@
     },
     "schemaVersion": {
       "type": "string",
-      "enum": ["2.0.0"]
+      "enum": ["3.0.0"]
     },
     "analysisLevel": {
       "type": "string",
@@ -137,9 +137,6 @@
         "maximumRiskPerTrade": {
           "type": ["number", "null"]
         },
-        "minimumSetupScore": {
-          "type": "number"
-        },
         "includeTradingCosts": {
           "type": "boolean"
         },
@@ -155,7 +152,7 @@
           "type": "boolean"
         }
       },
-      "required": ["totalCapital", "riskPerTradePercent", "minimumRewardRiskRatio", "maximumRiskPerTrade", "minimumSetupScore", "includeTradingCosts", "estimatedRoundTripCostBps", "allowExtendedEntry", "allowNoTrade"]
+      "required": ["totalCapital", "riskPerTradePercent", "minimumRewardRiskRatio", "maximumRiskPerTrade", "includeTradingCosts", "estimatedRoundTripCostBps", "allowExtendedEntry", "allowNoTrade"]
     },
     "selectionConfiguration": {
       "type": "object",
@@ -172,34 +169,6 @@
         }
       },
       "required": ["maximumRecommendationsPerCategory", "maximumConsolidatedRecommendations", "allowFewerRecommendations"]
-    },
-    "scoringConfiguration": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "technicalStructure": {
-          "type": "number"
-        },
-        "strategyConfirmation": {
-          "type": "number"
-        },
-        "rewardRiskQuality": {
-          "type": "number"
-        },
-        "volumeAndLiquidity": {
-          "type": "number"
-        },
-        "marketAndSectorAlignment": {
-          "type": "number"
-        },
-        "newsAndCatalysts": {
-          "type": "number"
-        },
-        "dataQuality": {
-          "type": "number"
-        }
-      },
-      "required": ["technicalStructure", "strategyConfirmation", "rewardRiskQuality", "volumeAndLiquidity", "marketAndSectorAlignment", "newsAndCatalysts", "dataQuality"]
     },
     "stockCandidates": {
       "type": "array",
@@ -237,12 +206,6 @@
                 }
               },
               "historicalAndPredictive": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/evidence"
-                }
-              },
-              "institutionalFlows": {
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/evidence"
@@ -291,7 +254,7 @@
       }
     }
   },
-  "required": ["requestId", "snapshotId", "schemaVersion", "analysisLevel", "promptVersion", "analysisConfiguration", "strategyConfiguration", "riskConfiguration", "selectionConfiguration", "scoringConfiguration", "stockCandidates", "sharedEvidence"],
+  "required": ["requestId", "snapshotId", "schemaVersion", "analysisLevel", "promptVersion", "analysisConfiguration", "strategyConfiguration", "riskConfiguration", "selectionConfiguration", "stockCandidates", "sharedEvidence"],
   "$defs": {
     "evidence": {
       "type": "object",
@@ -305,7 +268,7 @@
         },
         "evidenceType": {
           "type": "string",
-          "enum": ["fundamentalAnalysis", "historicalAndPredictive", "institutionalFlows", "marketData", "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen"]
+          "enum": ["fundamentalAnalysis", "historicalAndPredictive", "marketData", "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen"]
         },
         "scope": {
           "type": "string",

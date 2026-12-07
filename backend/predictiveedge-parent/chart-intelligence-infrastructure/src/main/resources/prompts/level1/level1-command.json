@@ -26,7 +26,6 @@
     "riskPerTradePercent": 0.5,
     "minimumRewardRiskRatio": 2,
     "maximumRiskPerTrade": null,
-    "minimumSetupScore": 75,
     "includeTradingCosts": true,
     "estimatedRoundTripCostBps": null,
     "allowExtendedEntry": false,
@@ -36,14 +35,5 @@
     "maximumRecommendationsPerCategory": 2,
     "maximumConsolidatedRecommendations": 5,
     "allowFewerRecommendations": true
-  },
-  "scoringConfiguration": {
-    "technicalStructure": 25,
-    "strategyConfirmation": 20,
-    "rewardRiskQuality": 20,
-    "volumeAndLiquidity": 15,
-    "marketAndSectorAlignment": 10,
-    "newsAndCatalysts": 5,
-    "dataQuality": 5
   }
 }

@@ -1,453 +1,198 @@
 {
-  "type": "object",
-  "additionalProperties": false,
-  "properties": {
-    "requestId": {
-      "type": "string"
-    },
-    "snapshotId": {
-      "type": "string"
-    },
-    "schemaVersion": {
-      "type": "string",
-      "enum": [
-        "2.0.0"
-      ]
-    },
-    "analysisLevel": {
-      "type": "string",
-      "enum": [
-        "LEVEL_1"
-      ]
-    },
-    "marketAssessment": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "marketTrend": {
-          "type": "string",
-          "enum": [
-            "BULLISH",
-            "BEARISH",
-            "MIXED",
-            "NO_SETUP"
-          ]
-        },
-        "summary": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "marketTrend",
-        "summary"
-      ]
-    },
-    "stockAnalyses": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "symbol": {
-            "type": "string"
-          },
-          "summary": {
-            "type": "string",
-            "pattern": "\\S"
-          },
-          "warnings": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-              "type": "string",
-              "pattern": "\\S"
-            }
-          },
-          "strategyEvaluations": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "strategyId": {
-                  "type": "string"
-                },
-                "qualified": {
-                  "type": "boolean"
-                },
-                "direction": {
-                  "type": "string",
-                  "enum": [
-                    "LONG",
-                    "SHORT",
-                    "NEUTRAL"
-                  ]
-                },
-                "score": {
-                  "$ref": "#/$defs/score"
-                },
-                "entryTrigger": {
-                  "type": "string"
-                },
-                "confirmation": {
-                  "type": "string"
-                },
-                "invalidation": {
-                  "type": "string"
-                },
-                "evidenceRefs": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "conflicts": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "falseBreakoutRisk": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "strategyId",
-                "qualified",
-                "direction",
-                "score",
-                "entryTrigger",
-                "confirmation",
-                "invalidation",
-                "evidenceRefs",
-                "conflicts",
-                "falseBreakoutRisk"
-              ]
-            }
-          },
-          "signalAssessment": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "materialConflict": {
-                "type": "boolean"
-              },
-              "extendedEntry": {
-                "type": "boolean"
-              },
-              "liquidityAdequate": {
-                "type": "boolean"
-              },
-              "summary": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "materialConflict",
-              "extendedEntry",
-              "liquidityAdequate",
-              "summary"
-            ]
-          },
-          "recommendation": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "action": {
-                "type": "string",
-                "enum": [
-                  "BUY",
-                  "SELL",
-                  "WAIT",
-                  "NO_TRADE",
-                  "INSUFFICIENT_DATA"
-                ]
-              },
-              "direction": {
-                "type": "string",
-                "enum": [
-                  "LONG",
-                  "SHORT",
-                  "NEUTRAL"
-                ]
-              },
-              "primaryStrategy": {
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "entryPrice": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "entryRange": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "minimum": {
-                    "type": [
-                      "number",
-                      "null"
-                    ]
-                  },
-                  "maximum": {
-                    "type": [
-                      "number",
-                      "null"
-                    ]
-                  }
-                },
-                "required": [
-                  "minimum",
-                  "maximum"
-                ]
-              },
-              "entryTrigger": {
-                "type": "string",
-                "pattern": "\\S",
-                "description": "The proposed trigger for BUY or SELL, a pending condition for WAIT, or the reason an entry cannot be proposed."
-              },
-              "stopLoss": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "target1": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "target2": {
-                "type": [
-                  "number",
-                  "null"
-                ]
-              },
-              "holdingPeriod": {
-                "type": "string",
-                "enum": [
-                  "INTRADAY"
-                ]
-              },
-              "invalidationCondition": {
-                "type": "string"
-              },
-              "timing": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "newEntryCutoff": {
-                    "type": ["string", "null"],
-                    "description": "Latest IST clock time (HH:mm) for a new entry. Null unless action is BUY or SELL."
-                  },
-                  "squareOffTime": {
-                    "type": ["string", "null"],
-                    "description": "IST clock time (HH:mm) by which the position must be closed. Null unless action is BUY or SELL."
-                  },
-                  "favorableConditions": {
-                    "type": "array",
-                    "items": { "type": "string" }
-                  }
-                },
-                "required": ["newEntryCutoff", "squareOffTime", "favorableConditions"]
-              },
-              "validity": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "explanation": { "type": "string" },
-                  "conditionsMet": { "type": "array", "items": { "type": "string" } },
-                  "conditionsPending": { "type": "array", "items": { "type": "string" } },
-                  "invalidators": { "type": "array", "items": { "type": "string" } }
-                },
-                "required": ["explanation", "conditionsMet", "conditionsPending", "invalidators"]
-              }
-            },
-            "required": [
-              "action",
-              "direction",
-              "primaryStrategy",
-              "entryPrice",
-              "entryRange",
-              "entryTrigger",
-              "stopLoss",
-              "target1",
-              "target2",
-              "holdingPeriod",
-              "invalidationCondition",
-              "timing",
-              "validity"
-            ]
-          },
-          "scoreBreakdown": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "technicalStructure": {
-                "$ref": "#/$defs/score"
-              },
-              "strategyConfirmation": {
-                "$ref": "#/$defs/score"
-              },
-              "rewardRiskQuality": {
-                "$ref": "#/$defs/score"
-              },
-              "volumeAndLiquidity": {
-                "$ref": "#/$defs/score"
-              },
-              "marketAndSectorAlignment": {
-                "$ref": "#/$defs/score"
-              },
-              "newsAndCatalysts": {
-                "$ref": "#/$defs/score"
-              },
-              "dataQuality": {
-                "$ref": "#/$defs/score"
-              }
-            },
-            "required": [
-              "technicalStructure",
-              "strategyConfirmation",
-              "rewardRiskQuality",
-              "volumeAndLiquidity",
-              "marketAndSectorAlignment",
-              "newsAndCatalysts",
-              "dataQuality"
-            ]
-          },
-          "evidenceAssessment": {
-            "type": "object",
-            "description": "Assess the eight supported categories only when supplied. The backend supplies missing assessments and computes evidence coverage.",
-            "additionalProperties": false,
-            "properties": {
-              "fundamentalAnalysis": {
-                "$ref": "#/$defs/assessment"
-              },
-              "historicalAndPredictive": {
-                "$ref": "#/$defs/assessment"
-              },
-              "institutionalFlows": {
-                "$ref": "#/$defs/assessment"
-              },
-              "marketData": {
-                "$ref": "#/$defs/assessment"
-              },
-              "marketDepth": {
-                "$ref": "#/$defs/assessment"
-              },
-              "newsAndSentiment": {
-                "$ref": "#/$defs/assessment"
-              },
-              "technicalAnalysis": {
-                "$ref": "#/$defs/assessment"
-              },
-              "preOpen": {
-                "$ref": "#/$defs/assessment"
-              }
-            },
-            "required": []
-          },
-          "level2ReviewItems": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "symbol",
-          "summary",
-          "warnings",
-          "strategyEvaluations",
-          "signalAssessment",
-          "recommendation",
-          "scoreBreakdown",
-          "evidenceAssessment",
-          "level2ReviewItems"
-        ]
-      }
-    },
-    "warnings": {
-      "type": "array",
-      "items": {
-        "type": "string"
-      }
-    }
-  },
-  "required": [
-    "requestId",
-    "snapshotId",
-    "schemaVersion",
-    "analysisLevel",
-    "marketAssessment",
-    "stockAnalyses",
-    "warnings"
-  ],
-  "$defs": {
-    "score": {
-      "type": "number",
-      "minimum": 0,
-      "maximum": 100
-    },
-    "assessment": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "status": {
-          "type": "string",
-          "enum": [
-            "ANALYZED",
-            "PARTIAL",
-            "MISSING",
-            "STALE",
-            "INVALID",
-            "NOT_APPLICABLE",
-            "CONFLICTING"
-          ]
-        },
-        "signal": {
-          "type": "string",
-          "enum": [
-            "BULLISH",
-            "BEARISH",
-            "POSITIVE",
-            "NEGATIVE",
-            "NEUTRAL",
-            "MIXED",
-            "UNKNOWN"
-          ]
-        },
-        "impact": {
-          "type": "string",
-          "enum": [
-            "HIGH",
-            "MEDIUM",
-            "LOW",
-            "UNKNOWN"
-          ]
-        },
-        "summary": {
-          "type": "string"
-        },
-        "evidenceRefs": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "required": [
-        "status",
-        "signal",
-        "impact",
-        "summary",
-        "evidenceRefs"
-      ]
-    }
-  }
+	"type": "object",
+	"additionalProperties": false,
+	"properties": {
+		"requestId": {
+			"type": "string"
+		},
+		"snapshotId": {
+			"type": "string"
+		},
+		"schemaVersion": {
+			"type": "string",
+			"enum": [
+				"3.0.0"
+			]
+		},
+		"analysisLevel": {
+			"type": "string",
+			"enum": [
+				"LEVEL_1"
+			]
+		},
+		"stockAnalyses": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"additionalProperties": false,
+				"properties": {
+					"symbol": {
+						"type": "string"
+					},
+					"recommendation": {
+						"type": "object",
+						"additionalProperties": false,
+						"properties": {
+							"summary": {
+								"type": "string",
+								"pattern": "^[^\\r\\n]*\\S[^\\r\\n]*(?:\\r?\\n[^\\r\\n]*\\S[^\\r\\n]*){4,9}$",
+								"description": "Five to ten short, nonblank lines covering the action, supporting evidence, and the key conditions or gaps."
+							},
+							"action": {
+								"type": "string",
+								"enum": [
+									"BUY",
+									"SELL",
+									"WAIT",
+									"NO_TRADE",
+									"INSUFFICIENT_DATA"
+								]
+							},
+							"direction": {
+								"type": "string",
+								"enum": [
+									"LONG",
+									"SHORT",
+									"NEUTRAL"
+								]
+							},
+							"primaryStrategy": {
+								"type": [
+									"string",
+									"null"
+								]
+							},
+							"strategyMatches": {
+								"type": "array",
+								"items": {
+									"type": "boolean"
+								},
+								"description": "One confirmation per enabled strategy, in the exact enabledStrategies request order."
+							},
+							"entryPrice": {
+								"type": [
+									"number",
+									"null"
+								]
+							},
+							"entryRange": {
+								"type": "object",
+								"additionalProperties": false,
+								"properties": {
+									"minimum": {
+										"type": [
+											"number",
+											"null"
+										]
+									},
+									"maximum": {
+										"type": [
+											"number",
+											"null"
+										]
+									}
+								},
+								"required": [
+									"minimum",
+									"maximum"
+								]
+							},
+							"entryTrigger": {
+								"type": "string",
+								"pattern": "\\S",
+								"description": "The proposed trigger for BUY or SELL, a pending condition for WAIT, or the reason an entry cannot be proposed."
+							},
+							"stopLoss": {
+								"type": [
+									"number",
+									"null"
+								]
+							},
+							"target1": {
+								"type": [
+									"number",
+									"null"
+								]
+							},
+							"target2": {
+								"type": [
+									"number",
+									"null"
+								]
+							},
+							"invalidationCondition": {
+								"type": "string"
+							},
+							"validity": {
+								"type": "object",
+								"additionalProperties": false,
+								"properties": {
+									"explanation": {
+										"type": "string"
+									},
+									"conditionsMet": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									},
+									"conditionsPending": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									},
+									"invalidators": {
+										"type": "array",
+										"items": {
+											"type": "string"
+										}
+									}
+								},
+								"required": [
+									"explanation",
+									"conditionsMet",
+									"conditionsPending",
+									"invalidators"
+								]
+							}
+						},
+						"required": [
+							"summary",
+							"action",
+							"direction",
+							"primaryStrategy",
+							"strategyMatches",
+							"entryPrice",
+							"entryRange",
+							"entryTrigger",
+							"stopLoss",
+							"target1",
+							"target2",
+							"invalidationCondition",
+							"validity"
+						]
+					}
+				},
+				"required": [
+					"symbol",
+					"recommendation"
+				]
+			}
+		},
+		"warnings": {
+			"type": "array",
+			"items": {
+				"type": "string"
+			}
+		}
+	},
+	"required": [
+		"requestId",
+		"snapshotId",
+		"schemaVersion",
+		"analysisLevel",
+		"stockAnalyses",
+		"warnings"
+	]
 }
