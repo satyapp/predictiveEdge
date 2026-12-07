@@ -7,22 +7,84 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.predictiveedge.broker.domain.Candle;
+import org.predictiveedge.broker.domain.Instrument;
+import org.predictiveedge.broker.domain.LiveMarketDataInstrument;
+import org.predictiveedge.broker.domain.MarketDataInstrumentKind;
+import org.predictiveedge.broker.spi.BrokerContext;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
 import org.predictiveedge.chart.domain.IntradaySetupAction;
 import org.predictiveedge.chart.domain.MarketScreenCandidateRanker;
 import org.predictiveedge.chart.domain.MarketScreenObservation;
 import org.predictiveedge.chart.domain.MarketScreenTechnicalAssessment;
 import org.predictiveedge.chart.domain.MarketScreenType;
+import org.predictiveedge.intelligence.connector.CompositeIntelligenceDataConnector;
+import org.predictiveedge.intelligence.connector.EvidenceDomain;
+import org.predictiveedge.intelligence.connector.EvidenceSource;
+import org.predictiveedge.intelligence.connector.HistoricalCandleEvidenceConnector;
 
 class LevelOneCommandTest {
     private static final String TEST_PROMPT = testPrompt();
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final LevelOneCommand command = new LevelOneCommand(json, TEST_PROMPT);
     private final Instant cutoff = Instant.parse("2026-12-03T05:00:00Z");
+
+    @Test
+    void sendsCollectedDailyHistoryForAFileCutoffAndOmitsTheUnfinishedSession() throws Exception {
+        var instrument = new Instrument("NSE", "DEMO");
+        var priorDay = Instant.parse("2026-12-02T03:45:00Z");
+        var currentDay = Instant.parse("2026-12-03T03:45:00Z");
+        var price = BigDecimal.valueOf(100);
+        var source = new HistoricalCandleEvidenceConnector(EvidenceSource.FYERS,
+                Set.of(EvidenceDomain.HISTORICAL_AND_PREDICTIVE),
+                (context, request) -> List.of(
+                        new Candle(instrument, priorDay, price, price, price, price, 1000, null),
+                        new Candle(instrument, currentDay, price, price, price, price, 1000, null)));
+        var broker = BrokerContext.withoutCredentials(UUID.randomUUID(), "demo");
+        var connector = new CompositeIntelligenceDataConnector(List.of(source),
+                Clock.fixed(cutoff.plusSeconds(300), ZoneOffset.UTC));
+        var collector = new StageOneIntelligenceEvidenceCollector(connector, json,
+                (context, instruments) -> List.of(
+                        new LiveMarketDataInstrument(instrument, "NSE:DEMO-EQ", MarketDataInstrumentKind.EQUITY)));
+        var transport = new FixtureTransport(false);
+
+        command.analyze(screen(), collector.collect(List.of("DEMO"), cutoff, broker), Map.of("DEMO", "LONG_WATCH"),
+                false, transport, "test-model", 4096, 65536);
+
+        var history = transport.request.at("/stockCandidates/0/evidence/historicalAndPredictive/0");
+        assertThat(history.path("observedAt").asText()).isEqualTo("2026-12-02T10:00:00Z");
+        assertThat(history.at("/payload/bars")).hasSize(1);
+    }
+
+    @Test
+    void sendsRequestTimedDepthOnlyForFreshLiveRequests() throws Exception {
+        var input = evidence();
+        var domains = (ObjectNode) input.at("/stocks/0/evidence_by_domain");
+        var row = domains.putArray("MARKET_DEPTH").addObject().put("source", "FYERS").put("status", "SUCCESS")
+                .put("fetched_at", cutoff.plusSeconds(22).toString());
+        row.putObject("payload").put("observedAt", cutoff.plusSeconds(20).toString())
+                .put("observedAtSource", "REQUEST_TIME").putArray("bids").addObject().put("price", 100);
+        var transport = new FixtureTransport(false);
+        String depth = "/stockCandidates/0/evidence/marketDepth";
+
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(depth + "/0/payload/bids/0/price").asInt()).isEqualTo(100);
+
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(depth).isMissingNode()).isTrue();
+
+        row.put("fetched_at", cutoff.plusSeconds(61).toString());
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(depth).isMissingNode()).isTrue();
+    }
 
     @Test
     void refusesToStartWithoutAConfiguredSystemPrompt() {
@@ -180,6 +242,17 @@ class LevelOneCommandTest {
     }
 
     @Test
+    void turnsBuyWithoutAStopLossIntoNoTradeWithAWarning() throws Exception {
+        var transport = new FixtureTransport(false);
+        transport.missingStopLoss = true;
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+        var stock = result.analysis().path("stockAnalyses").path(0);
+        assertThat(stock.path("recommendation").path("action").asText()).isEqualTo("NO_TRADE");
+        assertThat(stock.path("warnings").toString()).contains("BUY or SELL is not issued");
+    }
+
+    @Test
     void rejectsAnEntryWhoseSquareOffFallsAfterTheRegularSession() throws Exception {
         var transport = new FixtureTransport(false);
         transport.lateSquareOff = true;
@@ -313,6 +386,7 @@ class LevelOneCommandTest {
         private boolean crossCategoryOnFirstCall;
         private boolean wrongPriceTypeOnFirstCall;
         private boolean lateSquareOff;
+        private boolean missingStopLoss;
         private boolean wrongRequestIdOnFirstCall;
         private int calls;
         private JsonNode request;
@@ -340,6 +414,8 @@ class LevelOneCommandTest {
                 response.putObject("marketAssessment").put("marketTrend", "BULLISH").put("summary", "Fixture");
                 response.putArray("warnings");
                 var candidate = request.path("stockCandidates").path(0).path("evidence");
+                var strategyEvidence = candidate.has("marketData") ? candidate.path("marketData")
+                        : candidate.path("historicalAndPredictive");
                 var stock = response.putArray("stockAnalyses").addObject().put("symbol", "DEMO").put("summary", "Fixture");
                 stock.putArray("warnings");
                 stock.putArray("level2ReviewItems");
@@ -352,7 +428,7 @@ class LevelOneCommandTest {
                             .put("entryTrigger", "Volume confirmation").put("confirmation", "Fixture")
                             .put("invalidation", "Below stop").put("falseBreakoutRisk", "Low");
                     strategy.putArray("conflicts");
-                    strategy.putArray("evidenceRefs").add(candidate.path("marketData").path(0).path("evidenceId").asText());
+                    strategy.putArray("evidenceRefs").add(strategyEvidence.path(0).path("evidenceId").asText());
                 }
                 var trade = stock.putObject("recommendation").put("action", "BUY").put("direction", "LONG")
                         .put("primaryStrategy", strategies.get(0).path("strategyId").asText()).put("entryPrice", 100)
@@ -360,6 +436,7 @@ class LevelOneCommandTest {
                         .put("target1", 105).put("target2", 120).put("holdingPeriod", "INTRADAY")
                         .put("invalidationCondition", "Below stop");
                 trade.putObject("entryRange").put("minimum", 99).put("maximum", 101);
+                if (missingStopLoss) trade.putNull("stopLoss");
                 var timing = trade.putObject("timing").put("newEntryCutoff", "11:30")
                         .put("squareOffTime", lateSquareOff ? "15:45" : "15:15");
                 timing.putArray("favorableConditions").add("Volume confirmation holds above the opening range");

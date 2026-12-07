@@ -1,6 +1,10 @@
 package org.predictiveedge.fyers;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 import org.predictiveedge.intelligence.connector.EvidenceDomain;
@@ -16,14 +20,16 @@ import org.predictiveedge.intelligence.connector.EvidenceUnavailableException;
 final class FyersMarketDepthEvidenceConnector implements EvidenceSourceConnector {
     private final Function<UUID, String> authorization;
     private final FyersHttpClient client;
+    private final Clock clock;
 
     FyersMarketDepthEvidenceConnector(FyersConnectionService connections, FyersHttpClient client) {
-        this(connections::authorization, client);
+        this(connections::authorization, client, Clock.systemUTC());
     }
 
-    FyersMarketDepthEvidenceConnector(Function<UUID, String> authorization, FyersHttpClient client) {
+    FyersMarketDepthEvidenceConnector(Function<UUID, String> authorization, FyersHttpClient client, Clock clock) {
         this.authorization = authorization;
         this.client = client;
+        this.clock = clock;
     }
 
     @Override public EvidenceSource source() { return EvidenceSource.FYERS; }
@@ -31,8 +37,7 @@ final class FyersMarketDepthEvidenceConnector implements EvidenceSourceConnector
     @Override public boolean supports(EvidenceDomain domain) { return domain == EvidenceDomain.MARKET_DEPTH; }
 
     /**
-     * Returns the depth object for the requested symbol as FYERS sent it. The raw object is kept so the stored
-     * evidence matches what the provider returned.
+     * Returns the provider depth object with a labelled request-time fallback when no observation time is present.
      */
     @Override
     public Object fetch(EvidenceDomain domain, EvidenceQuery query) {
@@ -42,15 +47,22 @@ final class FyersMarketDepthEvidenceConnector implements EvidenceSourceConnector
         }
         String symbol = "NSE:" + query.symbol() + "-EQ";
         JsonNode response;
+        Instant requestedAt;
         try {
-            response = client.depth(authorization.apply(query.brokerContext().userId()), symbol);
+            String auth = authorization.apply(query.brokerContext().userId());
+            requestedAt = clock.instant();
+            response = client.depth(auth, symbol);
         } catch (IllegalStateException unavailable) {
             throw new EvidenceUnavailableException(unavailable.getMessage());
         }
         JsonNode depth = response.path("d").path(symbol);
-        if (!depth.isObject()) {
+        if (!(depth instanceof ObjectNode book)) {
             throw new EvidenceUnavailableException("FYERS returned no market depth for " + symbol);
         }
-        return depth;
+        if (List.of("observedAt", "observed_at", "publishedAt", "published_at", "asOf", "as_of")
+                .stream().noneMatch(book::hasNonNull)) {
+            return book.deepCopy().put("observedAt", requestedAt.toString()).put("observedAtSource", "REQUEST_TIME");
+        }
+        return book;
     }
 }

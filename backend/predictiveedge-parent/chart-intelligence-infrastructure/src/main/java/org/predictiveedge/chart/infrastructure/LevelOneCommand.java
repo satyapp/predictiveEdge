@@ -300,7 +300,9 @@ final class LevelOneCommand {
                     payload = newsEnricher.enrich(payload, provider, symbol, cutoff, retrievedAt);
                     observedAt = latestNewsTimestamp(payload);
                 }
-                if (!withinCutoff(key, observedAt, retrievedAt, cutoff, realTime))
+                boolean depthRequestTime = domain == EvidenceDomain.MARKET_DEPTH && "FYERS".equals(provider)
+                        && "REQUEST_TIME".equals(payload.path("observedAtSource").asText());
+                if (!withinCutoff(key, observedAt, retrievedAt, cutoff, realTime, depthRequestTime))
                     continue;
                 boolean marketScope = "NSE".equals(provider)
                         && (domain == EvidenceDomain.MACRO_AND_ECONOMIC || domain == EvidenceDomain.INSTITUTIONAL_FLOWS);
@@ -359,7 +361,13 @@ final class LevelOneCommand {
     }
 
     private static boolean withinCutoff(String key, Instant observedAt, Instant retrievedAt,
-            Instant cutoff, boolean realTime) {
+            Instant cutoff, boolean realTime, boolean depthRequestTime) {
+        if (depthRequestTime) {
+            // Live depth is requested after the screener cutoff. The request clock is only a freshness proxy.
+            return realTime && observedAt != null && !observedAt.isAfter(retrievedAt)
+                    && !observedAt.isBefore(cutoff.minusSeconds(60))
+                    && !retrievedAt.isAfter(cutoff.plusSeconds(60));
+        }
         if (observedAt != null) {
             if (observedAt.isAfter(cutoff) || observedAt.isAfter(retrievedAt)) return false;
             return !"marketDepth".equals(key) || !observedAt.isBefore(cutoff.minusSeconds(60));
@@ -582,6 +590,11 @@ final class LevelOneCommand {
             reject(stock, trade, "WAIT", "Awaiting same-session confirmation during regular market hours.");
             return;
         }
+        if (missingTradeLevels(trade)) {
+            reject(stock, trade, "NO_TRADE", "BUY or SELL is not issued: the entry price or complete entry range, "
+                    + "stop loss, or targets are missing.");
+            return;
+        }
         boolean buy = "BUY".equals(action);
         String direction = buy ? "LONG" : "SHORT";
         var signals = stock.path("signalAssessment");
@@ -646,6 +659,15 @@ final class LevelOneCommand {
                 reject(stock, trade, "NO_TRADE", "Estimated costs put net reward-to-risk below the configured minimum.");
             }
         }
+    }
+
+    /** True when a BUY or SELL lacks an entry price or complete entry range, a stop loss, or a target. */
+    private static boolean missingTradeLevels(JsonNode trade) {
+        boolean entry = price(trade.path("entryPrice")) != null
+                || (price(trade.path("entryRange").path("minimum")) != null
+                        && price(trade.path("entryRange").path("maximum")) != null);
+        return !entry || price(trade.path("stopLoss")) == null
+                || price(trade.path("target1")) == null || price(trade.path("target2")) == null;
     }
 
     /** Returns why the proposed entry timing is unusable, or null when it is valid for the remaining session. */

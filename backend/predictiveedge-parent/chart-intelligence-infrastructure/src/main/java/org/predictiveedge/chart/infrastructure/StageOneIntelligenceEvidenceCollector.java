@@ -7,6 +7,7 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -69,6 +70,7 @@ final class StageOneIntelligenceEvidenceCollector {
     /** Calendar days of daily candles requested for historical evidence (FYERS allows up to 366 per call). */
     static final int DAILY_HISTORY_DAYS = 90;
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
+    private static final LocalTime NSE_EQUITY_CLOSE = LocalTime.of(15, 30);
 
     private final IntelligenceDataConnector connector;
     private final ObjectMapper json;
@@ -105,7 +107,7 @@ final class StageOneIntelligenceEvidenceCollector {
      */
     StageOneIntelligenceEvidenceCollector withPreOpenRows(StageOneActivityStore store, UUID userId, UUID searchId) {
         return new StageOneIntelligenceEvidenceCollector(
-                new PreOpenRowEvidenceConnector(connector, store, userId, searchId), json, workersPerDataType);
+                new PreOpenRowEvidenceConnector(connector, store, userId, searchId), json, workersPerDataType, instruments);
     }
 
     ObjectNode collect(Collection<String> symbols, Instant cutoff) {
@@ -194,7 +196,7 @@ final class StageOneIntelligenceEvidenceCollector {
             results = connector.fetch(domain, new EvidenceQuery(symbol, query(domain, symbol), cutoff, brokerContext,
                     history, Map.of()));
         }
-        results.forEach(value -> values.add(provider(value)));
+        results.forEach(value -> values.add(provider(value, cutoff)));
         stage.write(symbol, domain, values);
     }
 
@@ -325,13 +327,18 @@ final class StageOneIntelligenceEvidenceCollector {
     }
 
     /** Compact daily view of candles: [market date, open, high, low, close, volume]. */
-    private ObjectNode dailyView(List<Candle> candles) {
+    private ObjectNode dailyView(List<Candle> candles, Instant cutoff) {
+        var completed = candles.stream()
+                .filter(candle -> !dailyClose(candle).isAfter(cutoff))
+                .sorted(Comparator.comparing(Candle::timestamp)).toList();
+        if (completed.isEmpty()) return null;
         ObjectNode view = json.createObjectNode();
         view.put("bar_interval", "1D");
         view.put("bar_format", "[market date, open, high, low, close, volume]");
-        view.put("completed_bars", candles.size());
+        view.put("completed_bars", completed.size());
+        view.put("observedAt", dailyClose(completed.getLast()).toString());
         ArrayNode bars = view.putArray("bars");
-        candles.stream().sorted(Comparator.comparing(Candle::timestamp)).forEach(candle -> bars.addArray()
+        completed.forEach(candle -> bars.addArray()
                 .add(LocalDate.ofInstant(candle.timestamp(), MARKET_ZONE).toString())
                 .add(candle.open().setScale(2, RoundingMode.HALF_UP))
                 .add(candle.high().setScale(2, RoundingMode.HALF_UP))
@@ -341,7 +348,12 @@ final class StageOneIntelligenceEvidenceCollector {
         return view;
     }
 
-    private ObjectNode provider(ProviderEvidence value) {
+    private static Instant dailyClose(Candle candle) {
+        return LocalDate.ofInstant(candle.timestamp(), MARKET_ZONE)
+                .atTime(NSE_EQUITY_CLOSE).atZone(MARKET_ZONE).toInstant();
+    }
+
+    private ObjectNode provider(ProviderEvidence value, Instant cutoff) {
         ObjectNode evidence = json.createObjectNode();
         evidence.put("domain", value.domain().name());
         evidence.put("source", value.source().name());
@@ -351,8 +363,14 @@ final class StageOneIntelligenceEvidenceCollector {
         if (value.payload() == null) evidence.putNull("payload");
         else if (value.payload() instanceof List<?> rows && !rows.isEmpty() && rows.getFirst() instanceof Candle) {
             List<Candle> candles = rows.stream().map(Candle.class::cast).toList();
-            evidence.set("payload", value.domain() == EvidenceDomain.MARKET_DATA
-                    ? intradayView(candles) : dailyView(candles));
+            Instant knownBy = cutoff.isBefore(value.fetchedAt()) ? cutoff : value.fetchedAt();
+            var payload = value.domain() == EvidenceDomain.MARKET_DATA
+                    ? intradayView(candles) : dailyView(candles, knownBy);
+            if (payload == null) {
+                return evidence.put("status", EvidenceFetchStatus.UNAVAILABLE.name()).putNull("payload")
+                        .put("detail", "No daily candles had completed by the analysis cutoff");
+            }
+            evidence.set("payload", payload);
         } else evidence.set("payload", json.valueToTree(value.payload()));
         evidence.put("detail", value.detail());
         return evidence;

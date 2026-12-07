@@ -6,8 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.http.HttpRequest;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +44,20 @@ class FyersMarketDepthEvidenceConnectorTest {
         var depth = (JsonNode) payload;
         assertThat(depth.path("totalbuyqty").asLong()).isEqualTo(5000L);
         assertThat(depth.path("bids").get(0).path("price").decimalValue()).isEqualByComparingTo("1500.5");
+        assertThat(depth.path("observedAt").asText()).isEqualTo(NOW.toString());
+        assertThat(depth.path("observedAtSource").asText()).isEqualTo("REQUEST_TIME");
+    }
+
+    @Test
+    void preservesTheProviderObservationTime() {
+        var connector = connector(new CapturingTransport("""
+                {"s":"ok","d":{"NSE:INFY-EQ":{"observed_at":"2026-11-26T07:59:55Z"}}}
+                """));
+
+        var depth = (JsonNode) connector.fetch(EvidenceDomain.MARKET_DEPTH, query());
+
+        assertThat(depth.path("observed_at").asText()).isEqualTo("2026-11-26T07:59:55Z");
+        assertThat(depth.has("observedAtSource")).isFalse();
     }
 
     @Test
@@ -84,7 +100,8 @@ class FyersMarketDepthEvidenceConnectorTest {
 
     private static FyersMarketDepthEvidenceConnector connector(CapturingTransport transport) {
         var client = new FyersHttpClient(new ObjectMapper(), Duration.ofSeconds(5), transport);
-        return new FyersMarketDepthEvidenceConnector(user -> "APP-100:depth-token", client);
+        return new FyersMarketDepthEvidenceConnector(user -> "APP-100:depth-token", client,
+                Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private static EvidenceQuery query() {

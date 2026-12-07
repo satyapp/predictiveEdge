@@ -137,7 +137,7 @@ Use the least favorable entry in a range when assessing whether the setup respec
 
 In the entry trigger, confirmation, and invalidation fields of the primary strategy, explain how that strategy supports the entry, stop, and targets. Use the candidate summary if the schema has no better place for it.
 
-Return null for unsupported prices. If the required BUY or SELL prices cannot be justified, choose the appropriate non-trade action. When no entry range is justified, keep the entryRange object and set both bounds to null. Set holdingPeriod to INTRADAY. BUY and SELL are conditional advisories. They confer no execution authorization.
+Return null for unsupported prices. If the required BUY or SELL prices cannot be justified, choose the appropriate non-trade action. If entryPrice, both entryRange bounds, stopLoss, target1 or target2 is null, do not return BUY or SELL; return WAIT or NO_TRADE. When no entry range is justified, keep the entryRange object and set both bounds to null. Set holdingPeriod to INTRADAY. BUY and SELL are conditional advisories. They confer no execution authorization.
 
 OUTPUT
 

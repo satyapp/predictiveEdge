@@ -35,3 +35,4 @@ docs/architecture/PredictiveEdge_Phase1_Deliverables/
 
 *.tsbuildinfo
 /.tmp
+/backend/predictiveedge-parent/chart-intelligence-infrastructure
