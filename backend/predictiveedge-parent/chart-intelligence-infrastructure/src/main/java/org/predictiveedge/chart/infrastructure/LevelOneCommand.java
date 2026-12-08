@@ -333,8 +333,12 @@ final class LevelOneCommand {
                 if (!eligibleEvidence(domain, observedAt, retrievedAt, cutoff, analysisDate, realTime,
                         depthRequestTime, storedPreOpen))
                     continue;
+                // Undated Trendlyne technicals are eligible under the undated rules above, but carry the fetch
+                // time as observedAt so the model sees a dated anchor. The prompt marks them as stale context.
+                Instant envelopeObservedAt = observedAt == null && domain == EvidenceDomain.TECHNICAL_ANALYSIS
+                        && "TRENDLYNE".equals(provider) ? retrievedAt : observedAt;
                 var envelope = evidence(provider, key, symbol,
-                        observedAt, retrievedAt, payload, row.path("detail").asText());
+                        envelopeObservedAt, retrievedAt, payload, row.path("detail").asText());
                 bucket.add(envelope.put("evidenceId", "E" + nextId[0]++));
             }
             if (!bucket.isEmpty()) evidence.set(key, bucket);
