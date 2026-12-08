@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
   automationRowId, AutomationCandidate, AutomationDataSource, AutomationRun, AutomationRunItem, createAutomationDataSource,
-  finalLevelTwoReview, findAutomationRun, newRunItem, riskBudget,
+  dailyAutomationRun, dailyAutomationRunId, finalLevelTwoReview, findAutomationRun, newRunItem, riskBudget,
   TradeAction, TradePlan, tradePlan, TradeRecommendation, validRiskSettings,
 } from './automation';
 import { LevelTwoDetails } from './LevelTwoDetails';
@@ -33,12 +33,12 @@ function tradeSummary(recommendation: TradeRecommendation, plan: TradePlan) {
 }
 
 /**
- * Automation page. Opened from the sidebar it shows the history of automation runs; opened from the
- * Stock Search "Automate" button it starts a new run for the stocks that were sent and shows it for processing.
+ * The sidebar restores today's reviews. A Stock Search hand-off opens the selected shortlist.
  */
-export function AutomationWorkspace({ userId, accessToken, candidates, dataSource: providedSource, onOpenStockSearch }: {
+export function AutomationWorkspace({ userId, accessToken, candidates, visible, dataSource: providedSource, onOpenStockSearch }: {
   userId: string;
   accessToken: string;
+  visible: boolean;
   candidates?: AutomationCandidate[];
   dataSource?: AutomationDataSource;
   onOpenStockSearch?: () => void;
@@ -48,6 +48,7 @@ export function AutomationWorkspace({ userId, accessToken, candidates, dataSourc
   const [run, setRun] = useState<AutomationRun>();
   const currentRun = useRef<AutomationRun | undefined>(undefined);
   const runsById = useRef(new Map<string, AutomationRun>());
+  const navigation = useRef(0);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -77,6 +78,45 @@ export function AutomationWorkspace({ userId, accessToken, candidates, dataSourc
   }, [candidates, dataSource]);
 
   useEffect(() => {
+    if (!visible || candidates?.length) return;
+    let active = true;
+    const date = istDate();
+    const entryNavigation = navigation.current;
+    setLoading(true);
+    setError('');
+    void (async () => {
+      const saved = await dataSource.listRuns();
+      if (!active) return;
+      const availableRuns = () => {
+        const available = new Map(saved.map(item => [item.id, item]));
+        for (const [id, item] of runsById.current) available.set(id, item);
+        return [...available.values()];
+      };
+      function openDaily(completed: Row[] = []) {
+        const daily = dailyAutomationRun(date, availableRuns(), completed);
+        if (!daily) return;
+        runsById.current.set(daily.id, daily);
+        if (navigation.current === entryNavigation) openRun(daily);
+        else if (currentRun.current?.id === daily.id) {
+          currentRun.current = daily;
+          setRun(daily);
+        }
+      }
+      openDaily();
+      const completed = await dataSource.loadCompletedReviews(date, availableRuns());
+      if (active && navigation.current === entryNavigation && currentRun.current?.tradingDate !== date && !completed.length) {
+        currentRun.current = undefined;
+        setRun(undefined);
+        setView('history');
+      }
+      if (active) openDaily(completed);
+    })()
+      .catch(() => { if (active) setError('Could not load all of today’s saved reviews. Your browser’s saved reviews are still available.'); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [candidates, dataSource, visible]);
+
+  useEffect(() => {
     if (view !== 'history') return;
     let mounted = true;
     setLoading(true); setError('');
@@ -95,6 +135,13 @@ export function AutomationWorkspace({ userId, accessToken, candidates, dataSourc
     if (currentRun.current?.id === id) {
       currentRun.current = updated;
       setRun(updated);
+    } else if (currentRun.current?.id === dailyAutomationRunId(updated.tradingDate)) {
+      const daily = dailyAutomationRun(updated.tradingDate, [...runsById.current.values()]);
+      if (daily) {
+        runsById.current.set(daily.id, daily);
+        currentRun.current = daily;
+        setRun(daily);
+      }
     }
     setRuns(items => items.map(item => item.id === id ? updated : item));
     void dataSource.saveRun(updated).catch(() => setError('This browser could not save the Automation run.'));
@@ -108,11 +155,21 @@ export function AutomationWorkspace({ userId, accessToken, candidates, dataSourc
     setView('current');
   }
 
+  function changeView(next: View) {
+    navigation.current++;
+    if (next === 'current') {
+      const daily = runsById.current.get(dailyAutomationRunId(istDate()));
+      if (!currentRun.current && daily) return openRun(daily);
+    }
+    setView(next);
+  }
+
   return <div className="automation-workspace-page">
-    <nav className="aw-views" aria-label="Automation views"><button type="button" className={view === 'current' ? 'active' : ''} onClick={() => setView('current')}>Current processing</button><button type="button" className={view === 'history' ? 'active' : ''} onClick={() => setView('history')}>Automation History</button>{onOpenStockSearch && <button type="button" className="aw-secondary aw-stock-search-link" onClick={onOpenStockSearch}>Stock Search →</button>}</nav>
+    <nav className="aw-views" aria-label="Automation views"><button type="button" className={view === 'current' ? 'active' : ''} onClick={() => changeView('current')}>Current processing</button><button type="button" className={view === 'history' ? 'active' : ''} onClick={() => changeView('history')}>Automation History</button>{onOpenStockSearch && <button type="button" className="aw-secondary aw-stock-search-link" onClick={onOpenStockSearch}>Stock Search →</button>}</nav>
     {error && <p className="aw-warning" role="alert">⚠ {error}</p>}
 
-    {view === 'history' && <AutomationHistory runs={runs} loading={loading} activeRunId={run?.id} onOpen={openRun} onOpenStockSearch={onOpenStockSearch} />}
+    {view === 'history' && <AutomationHistory runs={runs} loading={loading} activeRunId={run?.id}
+      onOpen={item => { navigation.current++; openRun(item); }} onOpenStockSearch={onOpenStockSearch} />}
     {run && <div hidden={view !== 'current'}><AutomationRunView key={run.id} run={run} dataSource={dataSource}
       onChange={change => changeRun(run.id, change)} /></div>}
     {view === 'current' && !run && <div className="aw-empty-state"><span>▷</span><h2>{loading ? 'Preparing automation run…' : 'No automation run in progress'}</h2>{!loading && <p>Add stocks to today's Intraday List on Stock Search and press <b>Automate</b>, or open a past run from History.</p>}{!loading && onOpenStockSearch && <button type="button" className="aw-primary" onClick={onOpenStockSearch}>Open Stock Search</button>}</div>}
@@ -149,7 +206,7 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
   const setRows = (change: (current: Row[]) => Row[]) => onChange(current => ({ ...current, items: change(current.items) }));
   const [capitalInput, setCapitalInput] = useState(String(run.settings.capital));
   const [riskInput, setRiskInput] = useState(String(run.settings.riskPercent));
-  const [activeSymbol, setActiveSymbol] = useState(run.items[0] ? automationRowId(run.items[0].recommendation) : '');
+  const [selectedRow, setActiveSymbol] = useState(run.items[0] ? automationRowId(run.items[0].recommendation) : '');
   const pendingLevelTwo = useRef(false);
   const [reviewing, setReviewing] = useState<string>();
   const [tab, setTab] = useState<Tab>('analysis');
@@ -163,7 +220,8 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
 
   const settings = run.settings;
 
-  const active = rows.find((row) => automationRowId(row.recommendation) === activeSymbol);
+  const active = rows.find((row) => automationRowId(row.recommendation) === selectedRow) ?? rows[0];
+  const activeSymbol = active ? automationRowId(active.recommendation) : '';
   const activePlan = active ? tradePlan(active.recommendation, settings, active.quantityOverride) : undefined;
 
   const fiaDraft = fiaDrafts[activeSymbol] ?? active?.fiaReasoning ?? '';
@@ -201,15 +259,16 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
 
   async function requestLevelTwo(row: Row) {
     const levelOneRunId = row.recommendation.levelOneRunId;
+    const id = automationRowId(row.recommendation);
     const fiaReasoning = row.fiaSaved ? row.fiaReasoning.trim() : '';
     if (!levelOneRunId || !fiaReasoning || pendingLevelTwo.current) return;
     const backtestResult = row.backtestResult;
     pendingLevelTwo.current = true;
-    setReviewing(levelOneRunId);
+    setReviewing(id);
     setNotice('');
     try {
       const levelTwo = await dataSource.reviewLevelTwo({ levelOneRunId, fiaReasoning, backtestResult });
-      updateRow(levelOneRunId, current => ({ ...current, levelTwo, levelTwoFiaReasoning: fiaReasoning,
+      updateRow(id, current => ({ ...current, levelTwo, levelTwoFiaReasoning: fiaReasoning,
         levelTwoBacktestResult: backtestResult, finalSaved: current.fiaReasoning.trim() === fiaReasoning,
         finalReasoning: levelTwo.rationale }));
       setNotice(`Level 2 review saved for ${row.recommendation.symbol}.`);
@@ -231,9 +290,13 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
     const reasoning = fiaDraft.trim();
     if (!active) return;
     if (!reasoning) return setNotice('Enter the FIA reasoning before saving.');
-    updateRow(activeSymbol, row => ({ ...row, fiaReasoning: reasoning, fiaSaved: true,
+    updateRow(activeSymbol, row => ({ ...row, fiaReasoning: reasoning, fiaSaved: true, fiaSavedAt: new Date().toISOString(),
       finalSaved: row.levelTwoFiaReasoning === reasoning && Boolean(row.levelTwo) }));
-    setFiaDrafts(current => ({ ...current, [activeSymbol]: reasoning }));
+    setFiaDrafts(current => {
+      const next = { ...current };
+      delete next[activeSymbol];
+      return next;
+    });
     setNotice(`FIA review saved for ${active.recommendation.symbol}.`);
   }
 
@@ -350,7 +413,7 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
         {finalReview
           ? <div className="aw-compare">
             <div><small>LEVEL 2 AI</small><LevelTwoDetails review={finalReview} /></div>
-            <div><small>FIA REVIEW</small><p>{active.levelTwoFiaReasoning}</p></div>
+            <div><small>FIA REVIEW USED FOR LEVEL 2</small><p>{active.levelTwoFiaReasoning || '—'}</p></div>
             {active.levelTwoBacktestResult && <div className="wide"><small>BACKTEST RESULT USED</small><p>{active.levelTwoBacktestResult}</p></div>}
             <div className="wide"><small>TRADE</small><p>{tradeSummary(active.recommendation, activePlan)} · Expected profit {rupees(activePlan.expectedProfit)}</p></div>
           </div>

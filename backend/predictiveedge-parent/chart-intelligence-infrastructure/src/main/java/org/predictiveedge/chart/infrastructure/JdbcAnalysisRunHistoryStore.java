@@ -53,6 +53,30 @@ public final class JdbcAnalysisRunHistoryStore implements AnalysisRunHistoryStor
     }
 
     @Override
+    public List<CompletedLevelTwo> findLatestLevelTwo(UUID userId, LocalDate date) {
+        return jdbc.query("""
+                select distinct on (run.category, stock.symbol) run.category, stock.symbol, run.result_json::text
+                from chart_intelligence.analysis_run run
+                cross join lateral jsonb_array_elements_text(run.result_json->'symbols') as stock(symbol)
+                where run.user_id=? and run.trading_date=? and run.result_kind='LEVEL_TWO'
+                order by run.category, stock.symbol, run.created_at desc, run.run_id desc
+                """, (row, index) -> new CompletedLevelTwo(row.getString(1), row.getString(2), row.getString(3)),
+                userId, date);
+    }
+
+    @Override
+    public Optional<StoredAnalysisRun> findLatestLevelOneFia(UUID userId, LocalDate date, String category, String symbol) {
+        return jdbc.query("""
+                select run_id,user_id,category,result_kind,file_name,source_sha256,trading_date,
+                       candidate_count,stage_one_model,created_at,result_json::text
+                from chart_intelligence.analysis_run
+                where user_id=? and trading_date=? and category=? and result_kind='LEVEL_ONE_FIA'
+                  and result_json->>'symbol'=?
+                order by created_at desc, run_id desc limit 1
+                """, this::mapRun, userId, date, category, symbol).stream().findFirst();
+    }
+
+    @Override
     public Optional<StoredAnalysisRun> findById(UUID userId, UUID runId) {
         Objects.requireNonNull(userId, "User id is required");
         Objects.requireNonNull(runId, "Run id is required");

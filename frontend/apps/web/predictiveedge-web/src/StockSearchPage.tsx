@@ -6,6 +6,7 @@ import { AutomationCandidate } from './automation';
 import { stockKey, updateDailyAnalysis } from './dailyStockAnalysis';
 import { analyzePreOpenCsv } from './preopen';
 import { StockRecommendationDialog } from './StockRecommendationDialog';
+import { LevelOneFiaReviewCard } from './LevelOneFiaReviewCard';
 import { AnalysisHorizon, FreshStockViews, horizonLabels, StockAnalysisView, suggestedAnalysisHorizon } from './stockAnalysisViews';
 import './stock-search.css';
 import './stock-search-workflow.css';
@@ -62,6 +63,8 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
   const [resultTab, setResultTab] = useState(() => Object.keys(daily.searches).at(-1) ?? 'Top Gainers');
   const [aiTab, setAiTab] = useState('All screeners');
   const [selectedSymbol, setSelectedSymbol] = useState('');
+  const [fiaOpen, setFiaOpen] = useState(false);
+  const [fiaSaving, setFiaSaving] = useState(false);
   const [selectedAi, setSelectedAi] = useState(new Set<string>());
   const [excluded, setExcluded] = useState(new Set<string>());
   const [notice,setNotice]=useState(''); const [aiError,setAiError]=useState(''); const [busy,setBusy]=useState('');
@@ -74,6 +77,9 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
   const liveResult = source && 'result' in source ? source.result : undefined;
   const qualifiedStocks = source && 'auctionStocks' in source ? source.auctionStocks
     : liveResult?.dataCopy.observations.slice(0, 20).map(observation => brokerStock(observation, resultTab)) ?? [];
+  const selectedStock = qualifiedStocks.find(stock => stock.symbol === selectedSymbol);
+  const fiaSelection = selectedStock && source?.request.tradingDate === today && horizon === 'INTRADAY'
+    ? { symbol: selectedStock.symbol, category: selectedStock.category, date: today } : undefined;
   const categoryRanks = new Map<string, number>();
   const aiStocks = daily.analyzed.filter(stock => aiTab === 'All screeners' || stock.category === aiTab)
     .sort((left, right) => left.category.localeCompare(right.category) || right.score - left.score)
@@ -260,7 +266,9 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
         <footer><label>Analysis horizon <select value={horizon} disabled={!!busy}
           onChange={event => setChosenHorizon(event.target.value as AnalysisHorizon)}>
           {horizonOptions.map(value => <option key={value} value={value}>{horizonLabels[value]}</option>)}</select></label>
-          <button className="ss-primary" onClick={() => void analyze()} disabled={!!busy || !selectedSymbol}>
+          <button type="button" className="ss-view-button" disabled={!!busy || fiaSaving || !fiaSelection}
+            aria-expanded={fiaOpen && !!fiaSelection} onClick={() => setFiaOpen(true)}>Run Level 1 FIA Analysis</button>
+          <button className="ss-primary" onClick={() => void analyze()} disabled={!!busy || fiaSaving || !selectedSymbol}>
             {busy === 'ai' ? 'Analysing…' : horizon === 'INTRADAY' ? 'Run Level 1 AI analysis' : 'Review positional view'}</button></footer>
       </section>
       <section ref={aiSection} className="ss-card ss-table-card">
@@ -306,7 +314,11 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
         onClearView={viewHorizon => setFreshViews(current => ({ ...current, [viewHorizon]: undefined }))}
         onView={view => setFreshViews(current => ({ ...current, [view.horizon]: view }))}
         onClose={() => setReview(undefined)} />}
-    </main><aside><section className="ss-card ss-intraday">
+    </main><aside>
+    {!showListOnly && fiaOpen && fiaSelection && <LevelOneFiaReviewCard
+      key={`${fiaSelection.date}:${fiaSelection.category}:${fiaSelection.symbol}`}
+      accessToken={session.accessToken} selection={fiaSelection} onSavingChange={setFiaSaving} onClose={() => setFiaOpen(false)} />}
+    <section className="ss-card ss-intraday">
       <header><span>☷</span><h2>Intraday List (Today)</h2><em>{intradayStocks.length} Stocks</em></header>
       <p>{today} · Select stocks to send for Level 2 review.</p>
       <div className="ss-side-table"><div className="ss-side-head"><span>✓</span><b>Symbol</b><b>Rank</b><b>Screener Category</b><b>Added At</b></div>

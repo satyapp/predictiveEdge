@@ -45,6 +45,13 @@ public class AnalysisHistoryController {
         return recorder.find(identity.user().id(), runId);
     }
 
+    @GetMapping("/level-two")
+    public List<AnalysisRunRecorder.CompletedLevelTwo> latestLevelTwo(
+            @AuthenticationPrincipal AuthenticatedIdentity identity,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        return recorder.latestLevelTwo(identity.user().id(), date);
+    }
+
     @ResponseStatus(HttpStatus.NOT_FOUND)
     @ExceptionHandler(AnalysisRunRecorder.AnalysisRunNotFoundException.class)
     void notFound() { }

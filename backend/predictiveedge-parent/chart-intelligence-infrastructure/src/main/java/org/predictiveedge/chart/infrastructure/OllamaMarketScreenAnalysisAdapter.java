@@ -13,6 +13,7 @@ import java.util.Objects;
 import java.util.UUID;
 import org.predictiveedge.broker.domain.Candle;
 import org.predictiveedge.broker.spi.BrokerContext;
+import org.predictiveedge.chart.application.FiaReviewEvidence;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
 import org.predictiveedge.chart.application.MarketScreenOllamaAnalysisPort;
 import org.predictiveedge.chart.application.PreOpenOllamaAnalysis;
@@ -66,6 +67,13 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
     public StageOneAiResult analyze(UUID userId, String brokerAccountId,
             MarketScreenHistoricalAnalysisService.Result result, ScreenerRunRecorder.ScreenerRun run,
             long marketPreparationMillis) {
+        return analyze(userId, brokerAccountId, result, run, marketPreparationMillis, null);
+    }
+
+    @Override
+    public StageOneAiResult analyze(UUID userId, String brokerAccountId,
+            MarketScreenHistoricalAnalysisService.Result result, ScreenerRunRecorder.ScreenerRun run,
+            long marketPreparationMillis, FiaReviewEvidence fiaReview) {
         var diagnostics = new AnalysisRunDiagnostics();
         diagnostics.duration("marketPreparation", marketPreparationMillis);
         long evidenceStarted = System.nanoTime();
@@ -98,7 +106,7 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
                 diagnostics.elapsed("evidenceCollection", evidenceStarted);
             }
             var outcome = evidence == null ? fallback(result, expected)
-                    : runCommand(result, evidence, expected, run, diagnostics);
+                    : runCommand(result, evidence, expected, run, diagnostics, fiaReview);
             var cautions = new ArrayList<String>();
             outcome.analysis().path("warnings").forEach(warning -> cautions.add(warning.asText()));
             var candidates = new ArrayList<PreOpenOllamaAnalysis.CandidateInterpretation>();
@@ -131,11 +139,11 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
 
     private LevelOneCommand.Result runCommand(MarketScreenHistoricalAnalysisService.Result result,
             ObjectNode evidence, Map<String, String> expected, ScreenerRunRecorder.ScreenerRun run,
-            AnalysisRunDiagnostics diagnostics)
+            AnalysisRunDiagnostics diagnostics, FiaReviewEvidence fiaReview)
             throws com.fasterxml.jackson.core.JsonProcessingException {
         try {
             return command.analyze(result, evidence, expected, run != null, transport, model,
-                    outputTokens, contextTokens, diagnostics);
+                    outputTokens, contextTokens, diagnostics, fiaReview);
         } catch (IllegalStateException | com.fasterxml.jackson.core.JsonProcessingException failure) {
             if (!liveRun(result, run)) throw failure;
             if (!diagnostics.hasFailure()) diagnostics.fail(StockAnalysisViews.FailureStage.REQUEST,

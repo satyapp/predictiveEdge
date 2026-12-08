@@ -2,12 +2,13 @@ import { authenticatedFetch } from './auth';
 
 import { MarketScreenAnalysisResponse } from './marketScreens';
 import { PreOpenAnalysisResponse } from './preopen';
+import type { LevelOneFiaReview } from './LevelOneFiaReviewCard';
 
 export type AnalysisHistorySummary = {
   runId: string;
   category: string;
   resultKind: 'PRE_OPEN_FULL' | 'PRE_OPEN_DETERMINISTIC' | 'MARKET_SCREEN' | 'MARKET_SCREEN_FULL'
-    | 'CONSOLIDATED_LEVEL_ONE' | 'LEVEL_TWO';
+    | 'CONSOLIDATED_LEVEL_ONE' | 'LEVEL_TWO' | 'LEVEL_ONE_FIA';
   fileName: string;
   sourceSha256: string;
   tradingDate: string;
@@ -17,7 +18,7 @@ export type AnalysisHistorySummary = {
 };
 
 export type AnalysisHistoryDetail = AnalysisHistorySummary & {
-  result: PreOpenAnalysisResponse | MarketScreenAnalysisResponse | SavedLevelTwoReview;
+  result: PreOpenAnalysisResponse | MarketScreenAnalysisResponse | SavedLevelTwoReview | LevelOneFiaReview;
 };
 
 export type LevelTwoReview = {
@@ -31,6 +32,8 @@ export type LevelTwoReview = {
 };
 
 type SavedLevelTwoReview = { levelOneRunId: string; symbols: string[]; review: LevelTwoReview; fiaReasoning?: string; backtestResult?: string };
+
+export type CompletedLevelTwo = { category: string; symbol: string; result: SavedLevelTwoReview };
 
 async function failure(response: Response) {
   const payload = await response.json().catch(() => ({})) as { message?: string; fieldErrors?: { message?: string }[] };
@@ -66,4 +69,12 @@ export async function loadAnalysisHistoryDetail(accessToken: string, runId: stri
   });
   if (!response.ok) throw await failure(response);
   return response.json() as Promise<AnalysisHistoryDetail>;
+}
+
+export async function loadLatestLevelTwo(accessToken: string, date: string) {
+  const response = await authenticatedFetch(`/api/chart-intelligence/v1/analysis-history/level-two?${new URLSearchParams({ date })}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!response.ok) throw await failure(response);
+  return response.json() as Promise<CompletedLevelTwo[]>;
 }

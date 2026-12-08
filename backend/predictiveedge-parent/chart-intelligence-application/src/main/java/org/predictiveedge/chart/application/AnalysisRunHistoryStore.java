@@ -16,6 +16,12 @@ public interface AnalysisRunHistoryStore {
 
     Optional<StoredAnalysisRun> findById(UUID userId, UUID runId);
 
+    Optional<StoredAnalysisRun> findLatestLevelOneFia(UUID userId, LocalDate date, String category, String symbol);
+
+    List<CompletedLevelTwo> findLatestLevelTwo(UUID userId, LocalDate date);
+
+    record CompletedLevelTwo(String category, String symbol, String resultJson) { }
+
     record StoredAnalysisRun(UUID runId, UUID userId, String category, String resultKind,
             String fileName, String sourceSha256, LocalDate tradingDate, int candidateCount,
             String stageOneModel, Instant createdAt, String resultJson) { }

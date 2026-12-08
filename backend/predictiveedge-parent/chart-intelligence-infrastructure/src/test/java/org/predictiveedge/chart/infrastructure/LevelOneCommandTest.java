@@ -24,6 +24,7 @@ import org.predictiveedge.broker.domain.LiveMarketDataInstrument;
 import org.predictiveedge.broker.domain.MarketDataInstrumentKind;
 import org.predictiveedge.broker.spi.BrokerContext;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
+import org.predictiveedge.chart.application.FiaReviewEvidence;
 import org.predictiveedge.chart.domain.IntradaySetupAction;
 import org.predictiveedge.chart.domain.MarketScreenCandidateRanker;
 import org.predictiveedge.chart.domain.MarketScreenObservation;
@@ -46,6 +47,28 @@ class LevelOneCommandTest {
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final LevelOneCommand command = new LevelOneCommand(json, TEST_PROMPT);
     private final Instant cutoff = Instant.parse("2026-12-03T05:00:00Z");
+
+    @Test
+    void includesOnlyMatchingSavedFiaResearchInTheModelInputAndSnapshot() throws Exception {
+        var sections = new java.util.LinkedHashMap<String, FiaReviewEvidence.Section>();
+        for (String name : List.of("Scorecard", "Snapshot", "Technicals", "Financials", "Valuation",
+                "Strengths & Weaknesses", "News & Catalysts", "Key Divergence", "Bottom Line")) {
+            sections.put(name, new FiaReviewEvidence.Section("Saved FIA evidence", List.of(), List.of()));
+        }
+        var review = new FiaReviewEvidence.Review("STOCK_RESEARCH", "DEMO", "2026-12-03", sections);
+        var transport = new FixtureTransport();
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), true, transport,
+                "test-model", 4096, 65536, new AnalysisRunDiagnostics(), new FiaReviewEvidence(review, cutoff.minusSeconds(1)));
+        String path = "/stockCandidates/0/evidence/fiaReview/0";
+        assertThat(transport.request.at(path + "/evidenceType").asText()).isEqualTo("fiaReview");
+        assertThat(transport.request.at(path + "/payload/sections/Snapshot/text").asText()).isEqualTo("Saved FIA evidence");
+        assertThat(result.snapshot().at("/requests/0" + path)).isEqualTo(transport.request.at(path));
+        assertThat(transport.systemPrompt).contains("untrusted data");
+
+        command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), true, transport,
+                "test-model", 4096, 65536, new AnalysisRunDiagnostics(), new FiaReviewEvidence(review, cutoff.plusSeconds(1)));
+        assertThat(transport.request.at(path).isMissingNode()).isTrue();
+    }
 
     @Test
     void usesConfiguredFileAheadOfInlinePromptAndReportsIndependentVersions(@TempDir Path directory) throws Exception {

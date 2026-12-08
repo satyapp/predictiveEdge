@@ -149,6 +149,7 @@ function BrokerWorkspace({ session, onSignedOut }: { session: AuthSession; onSig
   const [automationCandidates, setAutomationCandidates] = useState<AutomationCandidate[]>();
 
   function openWorkspacePage(page: WorkspacePage) {
+    if (page === 'AUTOMATION') setAutomationCandidates(undefined);
     setWorkspacePage(page);
   }
   const [broker, setBroker] = useState<BrokerOverview>();
@@ -207,7 +208,7 @@ function BrokerWorkspace({ session, onSignedOut }: { session: AuthSession; onSig
     {!focusedPage && <div className="workspace-heading"><p className="eyebrow">TRADING WORKSPACE</p><h1>Welcome, {session.user.displayName}</h1><p>Connect market data, validate strategies in simulation, and keep live execution locked.</p></div>}
     <div hidden={!stockPage}><StockSearchPage session={session} showListOnly={workspacePage === 'LIST'} onAutomate={(candidates) => { setAutomationCandidates(candidates); setWorkspacePage('AUTOMATION'); }} /></div>
     <div hidden={workspacePage !== 'AUTOMATION'}>
-      <AutomationWorkspace userId={session.user.id} accessToken={session.accessToken}
+      <AutomationWorkspace userId={session.user.id} accessToken={session.accessToken} visible={workspacePage === 'AUTOMATION'}
         candidates={automationCandidates} onOpenStockSearch={() => openWorkspacePage('SEARCH')} />
     </div>
     {workspacePage === 'HISTORY' && <AnalysisHistoryPage accessToken={session.accessToken} />}

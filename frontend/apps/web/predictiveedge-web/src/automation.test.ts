@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AutomationRun, createLocalAutomationDataSource, finalLevelTwoReview, findAutomationRun,
+import { AutomationRun, createLocalAutomationDataSource, dailyAutomationRun, finalLevelTwoReview, findAutomationRun,
   isValidTradeSequence, newRunItem, suggestedQuantity, tradePlan, TradeRecommendation } from './automation';
 
 const buy: TradeRecommendation = { symbol: 'ICICIBANK', tradingDate: '2026-11-23', category: 'VWAP Breakout', rank: 1, confidence: 86, action: 'BUY', entry: 1616, stopLoss: 1607, target1: 1630, target2: 1640, reasoning: '' };
@@ -68,7 +68,7 @@ describe('automation trade plan', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it('reopens a saved run with its reviews and requires a new Level 2 result when FIA changes', async () => {
+  it('restores the latest completed review and the latest saved FIA independently across the trading day', async () => {
     const storage = new Map<string, string>();
     vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value) });
     try {
@@ -84,7 +84,19 @@ describe('automation trade plan', () => {
       const restored = findAutomationRun(await source.listRuns(), buy.tradingDate, [recommendation]);
       expect(restored?.items).toEqual([row]);
       expect(finalLevelTwoReview(restored!.items[0])).toEqual(levelTwo);
-      expect(finalLevelTwoReview({ ...row, fiaReasoning: 'New FIA review.' })).toBeUndefined();
+      const newerFia = { ...row, levelTwo: undefined, fiaReasoning: 'New FIA review.' };
+      const unrelated = { ...newRunItem(sell) };
+      const newerRun = { ...run, id: 'newer', updatedAt: '2026-11-23T11:00:00Z', items: [newerFia, unrelated] };
+      const oldDay = { ...run, tradingDate: '2026-11-22', items: [{ ...row, recommendation: { ...recommendation, symbol: 'OLD' } }] };
+      const remote = { ...row, fiaReasoning: 'FIA used on the server.', fiaSavedAt: undefined,
+        levelTwoFiaReasoning: 'FIA used on the server.',
+        levelTwo: { ...levelTwo, generatedAt: '2026-11-23T10:00:00Z', recommendation: 'NO TRADE' } };
+      const daily = dailyAutomationRun(buy.tradingDate, [newerRun, restored!, oldDay], [remote]);
+      expect(daily?.items.map(item => item.recommendation.symbol)).toEqual([buy.symbol, sell.symbol]);
+      expect(daily?.items[0].fiaReasoning).toBe('New FIA review.');
+      expect(daily?.items[0].levelTwoFiaReasoning).toBe('FIA used on the server.');
+      expect(finalLevelTwoReview(daily!.items[0])?.recommendation).toBe('NO TRADE');
+      expect(dailyAutomationRun(buy.tradingDate, [], [remote])?.items[0].levelTwo).toEqual(remote.levelTwo);
     } finally { vi.unstubAllGlobals(); }
   });
 });

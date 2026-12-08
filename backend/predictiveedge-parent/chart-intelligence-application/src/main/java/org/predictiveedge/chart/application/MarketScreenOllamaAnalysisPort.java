@@ -15,4 +15,10 @@ public interface MarketScreenOllamaAnalysisPort {
             long marketPreparationMillis) {
         return analyze(userId, brokerAccountId, result, run);
     }
+
+    default StageOneAiResult analyze(UUID userId, String brokerAccountId,
+            MarketScreenHistoricalAnalysisService.Result result, ScreenerRunRecorder.ScreenerRun run,
+            long marketPreparationMillis, FiaReviewEvidence fiaReview) {
+        return analyze(userId, brokerAccountId, result, run, marketPreparationMillis);
+    }
 }

@@ -55,7 +55,7 @@ export function AnalysisHistoryPage({ accessToken }: { accessToken: string }) {
             <h4>{label}</h4>
             <ul>{entries.map(run => <li key={run.runId}><button type="button" className="aw-secondary"
               onClick={() => setRunId(run.runId)} aria-pressed={runId === run.runId}>
-              {run.resultKind === 'LEVEL_TWO' ? 'Level 2' : 'Level 1'} · {run.candidateCount} stocks · {
+              {run.resultKind === 'LEVEL_TWO' ? 'Level 2' : run.resultKind === 'LEVEL_ONE_FIA' ? 'Level 1 FIA' : 'Level 1'} · {run.candidateCount} stocks · {
                 new Date(run.createdAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
             </button></li>)}</ul>
           </div>)}
@@ -74,6 +74,13 @@ export function AnalysisHistoryPage({ accessToken }: { accessToken: string }) {
           {detail.result.fiaReasoning && <p>FIA input: {detail.result.fiaReasoning}</p>}
           {detail.result.backtestResult && <p>Backtest result used: {detail.result.backtestResult}</p>}
           <button className="aw-secondary" onClick={() => { if ('review' in detail.result) setRunId(detail.result.levelOneRunId); }}>Open source Level 1 analysis</button>
+        </> : 'sections' in detail.result ? <>
+          <h3>Level 1 FIA Review · {detail.result.symbol}</h3>
+          {Object.entries(detail.result.sections).map(([name, section]) => <article key={name}>
+            <h4>{name}</h4><p>{section.text}</p>
+            {section.sourceSections.length > 0 && <p>Source sections: {section.sourceSections.join(', ')}</p>}
+            {section.limitations.map((limitation, index) => <p key={index}>{limitation}</p>)}
+          </article>)}
         </> : 'ollama' in detail.result && detail.result.ollama ? <>
           <h3>Level 1</h3><p>{detail.result.ollama.overview}</p>
           {detail.result.ollama.candidates.map(candidate => <article key={candidate.symbol}>

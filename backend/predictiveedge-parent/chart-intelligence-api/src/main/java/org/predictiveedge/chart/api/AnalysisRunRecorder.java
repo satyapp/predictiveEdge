@@ -11,8 +11,10 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.predictiveedge.chart.application.AnalysisRunHistoryStore;
+import org.predictiveedge.chart.application.FiaReviewEvidence;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -71,6 +73,33 @@ public final class AnalysisRunRecorder {
             throw new IllegalStateException("Stored analysis report is invalid", failure);
         }
     }
+
+    List<CompletedLevelTwo> latestLevelTwo(UUID userId, LocalDate date) {
+        return store.findLatestLevelTwo(userId, date).stream()
+                .map(row -> new CompletedLevelTwo(row.category(), row.symbol(), readResult(row.resultJson()))).toList();
+    }
+
+    Optional<FiaReviewEvidence> latestLevelOneFia(
+            UUID userId, LocalDate date, String category, String symbol) {
+        return store.findLatestLevelOneFia(userId, date, category, symbol).map(run -> {
+            try {
+                var review = json.readValue(run.resultJson(), FiaReviewEvidence.Review.class);
+                return new FiaReviewEvidence(review, run.createdAt());
+            } catch (JsonProcessingException failure) {
+                throw new IllegalStateException("Stored FIA review is invalid", failure);
+            }
+        });
+    }
+
+    private JsonNode readResult(String resultJson) {
+        try {
+            return json.readTree(resultJson);
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("Stored analysis report is invalid", failure);
+        }
+    }
+
+    public record CompletedLevelTwo(String category, String symbol, JsonNode result) { }
 
     private static String safeFileName(String value) {
         if (value == null || value.isBlank()) return "uploaded-market-data.csv";
