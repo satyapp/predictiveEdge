@@ -75,7 +75,7 @@ final class JdbcStockAnalysisViewStore {
     boolean allowsIntradayList(UUID selectionId) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 select coalesce((
-                    select result_json->>'status' <> 'EVIDENCE_ONLY' and result_json->>'action' in ('BUY', 'SELL')
+                    select result_json->>'status' <> 'EVIDENCE_ONLY' and result_json->>'action' <> 'UNAVAILABLE'
                     from market_intelligence.selected_stock_analysis_view
                     where selection_id = ? and horizon = 'INTRADAY'
                 ), true)

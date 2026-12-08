@@ -61,6 +61,7 @@ export type PreOpenAnalysisResponse = {
   savedRows: number;
   rejectedRows: { rowNumber: number; symbol: string; reason: string }[];
   searchId: string;
+  candidates?: { symbol: string; previousClose: number; auctionPrice: number; auctionVolume: number }[];
 };
 
 export async function analyzePreOpenCsv(input: {

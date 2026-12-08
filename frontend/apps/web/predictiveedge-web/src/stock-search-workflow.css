@@ -8,6 +8,10 @@
   letter-spacing: .05em;
 }
 
+.ss-list-only .ss-layout { grid-template-columns: minmax(0, 620px); }
+.ss-list-only .ss-main[hidden] { display: none; }
+.ss-list-only .ss-automate { margin-top: 14px; margin-bottom: 14px; }
+
 .ss-source-badge.broker {
   color: #17693e;
   background: #dff7e8;

@@ -2,10 +2,12 @@ package org.predictiveedge.chart.api;
 
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 import org.predictiveedge.chart.application.AnalysisRunHistoryStore;
 import org.predictiveedge.identity.application.IdentityService.AuthenticatedIdentity;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
@@ -30,8 +32,11 @@ public class AnalysisHistoryController {
     @GetMapping
     public List<AnalysisRunHistoryStore.AnalysisRunSummary> recent(
             @AuthenticationPrincipal AuthenticatedIdentity identity,
-            @RequestParam(defaultValue = "50") @Min(1) @Max(100) int limit) {
-        return recorder.recent(identity.user().id(), limit);
+            @RequestParam(defaultValue = "50") @Min(1) @Max(100) int limit,
+            @RequestParam(defaultValue = "0") @Min(0) int offset,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
+            @RequestParam(required = false) String category) {
+        return recorder.recent(identity.user().id(), limit, offset, date, category);
     }
 
     @GetMapping("/{runId}")

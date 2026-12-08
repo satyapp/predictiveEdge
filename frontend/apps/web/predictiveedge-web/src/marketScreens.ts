@@ -64,6 +64,7 @@ export type LiveMarketScreenCapability = {
 export type LiveMarketScreenAnalysisResponse = MarketScreenAnalysisResponse & {
   dataCopy: LiveMarketScreenDataCopy;
   searchId: string;
+  historyRunId: string;
 };
 
 export type IntradayListSaveResponse = {
@@ -160,6 +161,7 @@ export async function analyzeLiveMarketScreen(input: {
   universe?: string;
   timeframe?: string;
   selectedSymbol?: string;
+  screenerCategory?: string;
 }) {
   const response = await fetch('/api/chart-intelligence/v1/live-stock-discovery/ollama', {
     method: 'POST',
@@ -174,6 +176,7 @@ export async function analyzeLiveMarketScreen(input: {
       universe: input.universe ?? '',
       timeframe: input.timeframe ?? '',
       selectedSymbol: input.selectedSymbol ?? '',
+      screenerCategory: input.screenerCategory,
     }),
   });
   if (!response.ok) {
@@ -229,6 +232,7 @@ export async function analyzeIntradayOpportunity(input: {
   universe?: string;
   timeframe?: string;
   selectedSymbol?: string;
+  screenerCategory?: string;
 }) {
   return analyzeLiveMarketScreen({ ...input, screenType: 'INTRADAY_OPPORTUNITY' });
 }

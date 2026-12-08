@@ -35,7 +35,12 @@ public final class AnalysisRunRecorder {
 
     public UUID record(UUID userId, String category, String resultKind, String fileName, String csv,
             LocalDate tradingDate, int candidateCount, String stageOneModel, Object result) {
-        UUID runId = UUID.randomUUID();
+        return record(UUID.randomUUID(), userId, category, resultKind, fileName, csv, tradingDate,
+                candidateCount, stageOneModel, result);
+    }
+
+    UUID record(UUID runId, UUID userId, String category, String resultKind, String fileName, String csv,
+            LocalDate tradingDate, int candidateCount, String stageOneModel, Object result) {
         try {
             store.append(new AnalysisRunHistoryStore.StoredAnalysisRun(runId, userId, category, resultKind,
                     safeFileName(fileName), sha256(csv), tradingDate, candidateCount, stageOneModel,
@@ -48,6 +53,11 @@ public final class AnalysisRunRecorder {
 
     public List<AnalysisRunHistoryStore.AnalysisRunSummary> recent(UUID userId, int limit) {
         return store.findRecent(userId, limit);
+    }
+
+    public List<AnalysisRunHistoryStore.AnalysisRunSummary> recent(UUID userId, int limit, int offset,
+            LocalDate date, String category) {
+        return store.findRecent(userId, limit, offset, date, category);
     }
 
     public AnalysisRunDetail find(UUID userId, UUID runId) {

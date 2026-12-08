@@ -64,10 +64,12 @@ public class LiveStockDiscoveryController {
         var run = record(identity, request, live.dataCopy());
         var stageOne = ollama.analyze(identity.user().id(), request.brokerAccountId(), live.deterministic(), run,
                 java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        UUID historyRunId = UUID.randomUUID();
         var response = new Response("PRELIMINARY_NOT_FINAL", live.dataCopy(), live.deterministic(),
-                stageOne.analysis(), stageOne.goldenCopy(), run.searchId());
+                stageOne.analysis(), stageOne.goldenCopy(), run.searchId(), historyRunId);
         String mode = request.selectedSymbol().isBlank() ? "MARKET_SCREEN_FULL" : "CONSOLIDATED_LEVEL_ONE";
-        history.record(identity.user().id(), request.screenType().name(), mode,
+        String category = request.screenerCategory().isBlank() ? request.screenType().name() : request.screenerCategory();
+        history.record(historyRunId, identity.user().id(), category, mode,
                 live.dataCopy().source(), serialize(live.dataCopy()), request.tradingDate(),
                 response.ollama().candidates().size(), response.ollama().model(), response);
         return response;
@@ -95,7 +97,7 @@ public class LiveStockDiscoveryController {
     public record Request(@NotBlank String brokerAccountId, @NotNull MarketScreenType screenType,
             @NotNull LocalDate tradingDate, @Min(7) @Max(365) int historyDays,
             @Min(1) @Max(20) int maximumCandidates, String setup, String universe,
-            String timeframe, String selectedSymbol) {
+            String timeframe, String selectedSymbol, @jakarta.validation.constraints.Size(max = 64) String screenerCategory) {
         public Request {
             if (historyDays == 0) historyDays = 90;
             if (maximumCandidates == 0) maximumCandidates = 10;
@@ -103,13 +105,14 @@ public class LiveStockDiscoveryController {
             universe = universe == null ? "" : universe.trim();
             timeframe = timeframe == null ? "" : timeframe.trim();
             selectedSymbol = selectedSymbol == null ? "" : selectedSymbol.trim();
+            screenerCategory = screenerCategory == null ? "" : screenerCategory.trim();
         }
     }
 
     public record Response(String authority,
             org.predictiveedge.chart.application.MarketScreenDataCopy dataCopy,
             MarketScreenHistoricalAnalysisService.Result deterministic,
-            PreOpenOllamaAnalysis ollama, StageOneGoldenCopy goldenCopy, UUID searchId) { }
+            PreOpenOllamaAnalysis ollama, StageOneGoldenCopy goldenCopy, UUID searchId, UUID historyRunId) { }
 
     public record SearchResponse(String authority,
             org.predictiveedge.chart.application.MarketScreenDataCopy dataCopy, UUID searchId) { }

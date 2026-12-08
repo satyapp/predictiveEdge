@@ -43,7 +43,13 @@ public class AdvancedAnalysisController {
             throw new IllegalArgumentException("Stored run does not contain a Stage-1 golden copy");
         try {
             StageOneGoldenCopy goldenCopy = json.treeToValue(goldenCopyNode, StageOneGoldenCopy.class);
-            return advanced.analyze(new StageOneAnalysisBundle(runId, identity.user().id(), goldenCopy));
+            var result = advanced.analyze(new StageOneAnalysisBundle(runId, identity.user().id(), goldenCopy));
+            var symbols = goldenCopy.stageOneAnalysis().candidates().stream()
+                    .map(interpretation -> interpretation.symbol()).toList();
+            history.record(identity.user().id(), run.category(), "LEVEL_TWO", run.fileName(),
+                    goldenCopy.sourceFingerprint(), run.tradingDate(), symbols.size(), result.modelId(),
+                    new SavedReview(runId, symbols, result));
+            return result;
         } catch (JsonProcessingException failure) {
             throw new IllegalStateException("Stored Stage-1 golden copy is invalid", failure);
         }
@@ -52,4 +58,6 @@ public class AdvancedAnalysisController {
     @ResponseStatus(HttpStatus.NOT_FOUND)
     @ExceptionHandler(AnalysisRunRecorder.AnalysisRunNotFoundException.class)
     void notFound() { }
+
+    public record SavedReview(UUID levelOneRunId, java.util.List<String> symbols, AdvancedAnalysisResult review) { }
 }

@@ -12,6 +12,8 @@ public interface AnalysisRunHistoryStore {
 
     List<AnalysisRunSummary> findRecent(UUID userId, int limit);
 
+    List<AnalysisRunSummary> findRecent(UUID userId, int limit, int offset, LocalDate date, String category);
+
     Optional<StoredAnalysisRun> findById(UUID userId, UUID runId);
 
     record StoredAnalysisRun(UUID runId, UUID userId, String category, String resultKind,

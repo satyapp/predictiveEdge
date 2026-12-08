@@ -3,6 +3,7 @@ package org.predictiveedge.chart.infrastructure;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -33,16 +34,22 @@ public final class JdbcAnalysisRunHistoryStore implements AnalysisRunHistoryStor
 
     @Override
     public List<AnalysisRunSummary> findRecent(UUID userId, int limit) {
+        return findRecent(userId, limit, 0, null, null);
+    }
+
+    @Override
+    public List<AnalysisRunSummary> findRecent(UUID userId, int limit, int offset, LocalDate date, String category) {
         Objects.requireNonNull(userId, "User id is required");
         int boundedLimit = Math.max(1, Math.min(limit, 100));
         return jdbc.query("""
                 select run_id,category,result_kind,file_name,source_sha256,trading_date,
                        candidate_count,stage_one_model,created_at
                 from chart_intelligence.analysis_run
-                where user_id=?
+                where user_id=? and (?::date is null or trading_date=?)
+                  and (?::text is null or lower(category)=lower(?))
                 order by created_at desc,run_id desc
-                limit ?
-                """, this::mapSummary, userId, boundedLimit);
+                limit ? offset ?
+                """, this::mapSummary, userId, date, date, category, category, boundedLimit, offset);
     }
 
     @Override

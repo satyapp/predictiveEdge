@@ -117,3 +117,9 @@
 
 .aw-views { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .aw-views .aw-stock-search-link { margin-left: auto; }
+
+.aw-analysis-archive + .aw-analysis-archive { margin-top: 16px; }
+.aw-analysis-archive > :not(header) { margin: 12px 14px; }
+.aw-analysis-archive article + article { border-top: 1px solid var(--line); padding-top: 12px; }
+.aw-analysis-archive li + li { margin-top: 5px; }
+.aw-analysis-filters { display: flex; flex-wrap: wrap; gap: 12px; }

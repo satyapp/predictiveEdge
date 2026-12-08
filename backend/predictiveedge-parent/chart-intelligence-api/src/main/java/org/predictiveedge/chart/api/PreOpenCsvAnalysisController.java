@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -64,7 +65,9 @@ public class PreOpenCsvAnalysisController {
             var run = runs.recordPreOpen(identity.user().id(), brokerAccountId, tradingDate, parsed.validRows(),
                     criteria(brokerAccountId, tradingDate), this::serialize, parsed.startedAt());
             return new Response("PRELIMINARY_NOT_FINAL", parsed.parsedRows(), parsed.validRows().size(),
-                    parsed.rejectedRows(), run.searchId());
+                    parsed.rejectedRows(), run.searchId(), parsed.validRows().stream()
+                            .map(row -> new AuctionCandidate(row.symbol(), row.previousClose(), row.auctionPrice(),
+                                    row.auctionVolume())).distinct().limit(20).toList());
         } catch (IOException failure) {
             throw new IllegalArgumentException("Pre-open CSV file could not be read", failure);
         }
@@ -91,5 +94,9 @@ public class PreOpenCsvAnalysisController {
             int parsedRows,
             int savedRows,
             List<NsePreOpenCsvParser.RowRejection> rejectedRows,
-            UUID searchId) { }
+            UUID searchId,
+            List<AuctionCandidate> candidates) { }
+
+    public record AuctionCandidate(String symbol, BigDecimal previousClose, BigDecimal auctionPrice,
+            long auctionVolume) { }
 }

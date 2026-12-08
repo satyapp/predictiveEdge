@@ -12,6 +12,7 @@ export type TradeAction = 'BUY' | 'SELL';
 /** A stock handed to the automation workspace, usually from the Stock Search intraday list. */
 export type AutomationCandidate = {
   symbol: string;
+  levelOneRunId?: string;
   category: string;
   rank: number;
   lastPrice?: number;
