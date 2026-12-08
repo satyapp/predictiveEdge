@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, useRef, useState } from 'react';
 import { authenticatedFetch } from './auth';
 
 type Selection = { symbol: string; category: string; date: string };
@@ -38,29 +38,24 @@ async function readReview(response: Response) {
   return response.json() as Promise<LevelOneFiaReview>;
 }
 
-export function LevelOneFiaReviewCard({ accessToken, selection, onClose, onSavingChange }: {
+export async function loadLevelOneFiaReview(accessToken: string, selection: Selection, signal: AbortSignal) {
+  return readReview(await authenticatedFetch(`${root}?${new URLSearchParams(selection)}`, {
+    signal, headers: { Authorization: `Bearer ${accessToken}` },
+  }));
+}
+
+export function LevelOneFiaReviewCard({ accessToken, selection, savedReview, loading, loadError, onSaved, onClose, onSavingChange }: {
   accessToken: string; selection: Selection; onClose: () => void; onSavingChange: (saving: boolean) => void;
+  savedReview?: LevelOneFiaReview; loading: boolean; loadError?: string; onSaved: (review: LevelOneFiaReview) => void;
 }) {
   const { symbol, category, date } = selection;
   const promptField = useRef<HTMLTextAreaElement>(null);
-  const [response, setResponse] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [draft, setDraft] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const query = new URLSearchParams({ symbol, category, date });
-    void authenticatedFetch(`${root}?${query}`, {
-      signal: controller.signal, headers: { Authorization: `Bearer ${accessToken}` },
-    }).then(readReview)
-      .then(review => { if (review && !controller.signal.aborted) setResponse(review.fiaResponse); })
-      .catch(failure => { if (!controller.signal.aborted) setError(failure.message); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [accessToken, symbol, category, date]);
-
+  const response = draft ?? savedReview?.fiaResponse ?? '';
   const prompt = levelOneFiaPrompt(selection);
   async function copyPrompt() {
     try {
@@ -85,7 +80,9 @@ export function LevelOneFiaReviewCard({ accessToken, selection, onClose, onSavin
         method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...selection, response }),
       }));
-      if (saved) setResponse(saved.fiaResponse);
+      if (!saved?.fiaResponse.trim()) throw new Error('PredictiveEdge did not confirm that the FIA review was saved.');
+      onSaved(saved);
+      setDraft(undefined);
       setNotice(`FIA review saved for ${symbol}. It will be included when you run Level 1.`);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'The FIA review could not be saved.');
@@ -106,14 +103,14 @@ export function LevelOneFiaReviewCard({ accessToken, selection, onClose, onSavin
         <button type="button" className="ss-view-button" onClick={() => void copyPrompt()}>Copy Prompt</button>
         <a className="ss-view-button" href="https://fyers.in/web/fia" target="_blank" rel="noopener noreferrer">FIA Review ↗</a>
       </div>
-      <label>FIA response<textarea rows={6} value={response} onChange={event => setResponse(event.target.value)}
+      <label>FIA response<textarea rows={6} value={response} onChange={event => setDraft(event.target.value)}
         disabled={loading || saving} maxLength={24000} placeholder="Paste the FYERS FIA response text here" /></label>
       <button type="submit" className="ss-primary" disabled={loading || saving || !response.trim()}>
         {saving ? 'Saving…' : 'Save FIA Review'}
       </button>
       {loading && <p role="status">Loading saved FIA review…</p>}
       {notice && <p role="status">{notice}</p>}
-      {error && <p className="ss-view-warning" role="alert">{error}</p>}
+      {(error || loadError) && <p className="ss-view-warning" role="alert">{error || loadError}</p>}
     </form>
   </section>;
 }

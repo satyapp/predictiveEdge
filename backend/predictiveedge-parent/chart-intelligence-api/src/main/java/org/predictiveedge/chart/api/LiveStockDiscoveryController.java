@@ -67,6 +67,11 @@ public class LiveStockDiscoveryController {
                 && request.maximumCandidates() == 1 && !symbol.isEmpty()
                 ? history.latestLevelOneFia(identity.user().id(), request.tradingDate(), category, symbol).orElse(null)
                 : null;
+        // Stock Search supplies a screener category. Existing standalone discovery callers omit it.
+        if (request.screenType() == MarketScreenType.INTRADAY_OPPORTUNITY && !request.screenerCategory().isBlank()
+                && (fiaReview == null || fiaReview.review().fiaResponse().isBlank())) {
+            throw new IllegalArgumentException("Save the FIA review for this stock before running Level 1.");
+        }
         var live = service.analyze(command(identity, request));
         var run = record(identity, request, live.dataCopy());
         var stageOne = ollama.analyze(identity.user().id(), request.brokerAccountId(), live.deterministic(), run,
