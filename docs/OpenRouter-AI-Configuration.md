@@ -64,12 +64,12 @@ recommendations. The **Run Level 2** button on a stock's row explicitly requests
 POST /api/chart-intelligence/v1/analysis-history/{runId}/advanced
 Content-Type: application/json
 
-{"manuallyRequested":true}
+{"manuallyRequested":true,"fiaReasoning":"Saved FIA review for this stock"}
 ```
 
-When that stock has a saved FIA review, the button includes its text in the optional `fiaReasoning` field.
-Saving the FIA review does not send a model request. The run is loaded through the authenticated user's history,
-preventing a user from reviewing another user's golden copy.
+Automation enables the button once a non-blank FIA review is saved. Saving FIA does not send a model request.
+If a backtest result was saved for the stock, the request includes it as `backtestResult`. The completed Level 2
+response becomes the Final Review. The source run is loaded through the authenticated user's history.
 
 Level 1 uses JSON object mode with the schema in the prompt for Claude Haiku 5.5. Other models start with
 strict JSON Schema output, with a same-model JSON object retry if OpenRouter rejects the strict schema or

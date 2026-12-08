@@ -27,6 +27,7 @@ export type TradeRecommendation = {
   target1: number | null;
   target2: number | null;
   reasoning: string;
+  levelOneReasoning?: string;
 };
 
 export type RiskSettings = { capital: number; riskPercent: number };
@@ -41,13 +42,12 @@ export type TradePlan = {
   rewardToRisk: number | undefined;
 };
 
-export type BacktestSubmission = { accepted: boolean; message: string };
-
 /** Review state of one stock inside an automation run. */
 export type AutomationRunItem = {
   recommendation: TradeRecommendation;
   levelTwo?: LevelTwoReview;
   levelTwoFiaReasoning?: string;
+  levelTwoBacktestResult?: string;
   selected: boolean;
   quantityOverride: number | null;
   fiaRequested: boolean;
@@ -56,6 +56,7 @@ export type AutomationRunItem = {
   finalReasoning: string;
   finalSaved: boolean;
   backtestStatus?: string;
+  backtestResult?: string;
 };
 
 /** One automation run: the stocks sent from Stock Search on a given day and how far each got through review. */
@@ -75,12 +76,11 @@ export interface AutomationDataSource {
   readonly live: boolean;
   /** Loads existing Level 1 recommendations without starting an AI review. */
   loadRecommendations(request: { tradingDate: string; candidates: AutomationCandidate[] }): Promise<TradeRecommendation[]>;
-  reviewLevelTwo(request: { levelOneRunId: string; fiaReasoning?: string }): Promise<LevelTwoReview>;
+  reviewLevelTwo(request: { levelOneRunId: string; fiaReasoning: string; backtestResult?: string }): Promise<LevelTwoReview>;
   /** Past automation runs, newest first. */
   listRuns(): Promise<AutomationRun[]>;
   /** Create or update a run (called whenever its review state changes). */
   saveRun(run: AutomationRun): Promise<void>;
-  submitBacktest(request: { recommendation: TradeRecommendation; plan: TradePlan; settings: RiskSettings }): Promise<BacktestSubmission>;
 }
 
 export function newRunItem(recommendation: TradeRecommendation): AutomationRunItem {
@@ -91,6 +91,17 @@ type TradeLevels = Pick<TradeRecommendation, 'action' | 'entry' | 'stopLoss' | '
 type ValidTrade = { action: TradeAction; entry: number; stopLoss: number; target1: number; target2: number };
 
 export const automationRowId = (trade: TradeRecommendation) => trade.levelOneRunId ?? trade.symbol;
+
+export function findAutomationRun(runs: AutomationRun[], tradingDate: string, candidates: AutomationCandidate[]) {
+  const selection = new Set(candidates.map(candidate => candidate.levelOneRunId ?? candidate.symbol));
+  return runs.find(run => run.tradingDate === tradingDate && run.items.length === candidates.length
+    && run.items.every(row => selection.has(automationRowId(row.recommendation))));
+}
+
+export function finalLevelTwoReview(row: AutomationRunItem) {
+  return row.fiaSaved && row.fiaReasoning.trim() && row.levelTwoFiaReasoning === row.fiaReasoning.trim()
+    ? row.levelTwo : undefined;
+}
 
 export function isValidTradeSequence(trade: TradeLevels): trade is ValidTrade {
   const { action, entry, stopLoss, target1, target2 } = trade;
@@ -136,6 +147,7 @@ function levelOneRecommendation(candidate: AutomationCandidate, tradingDate: str
     entry: view?.entryPrice ?? null, stopLoss: view?.stopLoss ?? null,
     target1: view?.target1 ?? null, target2: view?.target2 ?? null,
     reasoning: view?.summary ?? 'Saved Level 1 recommendation is unavailable.',
+    levelOneReasoning: view?.summary,
   };
 }
 
@@ -160,19 +172,17 @@ export function createLocalAutomationDataSource(userId: string, accessToken?: st
         return levelOneRecommendation(candidate, tradingDate, view);
       }));
     },
-    async reviewLevelTwo({ levelOneRunId, fiaReasoning }) {
+    async reviewLevelTwo({ levelOneRunId, fiaReasoning, backtestResult }) {
       if (!accessToken) throw new Error('Sign in to request Level 2 analysis.');
-      return runLevelTwoReview(accessToken, levelOneRunId, fiaReasoning);
+      if (!fiaReasoning.trim()) throw new Error('Save the FIA review before running Level 2.');
+      return runLevelTwoReview(accessToken, levelOneRunId, fiaReasoning, backtestResult);
     },
     async listRuns() {
       return read().sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     },
     async saveRun(run) {
       const runs = [run, ...read().filter((item) => item.id !== run.id)].slice(0, 100);
-      try { localStorage.setItem(key, JSON.stringify(runs)); } catch { /* storage full or blocked: keep the run in page state only */ }
-    },
-    async submitBacktest() {
-      return { accepted: false, message: 'FYERS backtesting is not connected yet. No backtest was submitted.' };
+      localStorage.setItem(key, JSON.stringify(runs));
     },
   };
 }

@@ -72,6 +72,7 @@ export function AnalysisHistoryPage({ accessToken }: { accessToken: string }) {
           <h3>Level 2 · {detail.result.symbols.join(', ')}</h3>
           <LevelTwoDetails review={detail.result.review} />
           {detail.result.fiaReasoning && <p>FIA input: {detail.result.fiaReasoning}</p>}
+          {detail.result.backtestResult && <p>Backtest result used: {detail.result.backtestResult}</p>}
           <button className="aw-secondary" onClick={() => { if ('review' in detail.result) setRunId(detail.result.levelOneRunId); }}>Open source Level 1 analysis</button>
         </> : 'ollama' in detail.result && detail.result.ollama ? <>
           <h3>Level 1</h3><p>{detail.result.ollama.overview}</p>

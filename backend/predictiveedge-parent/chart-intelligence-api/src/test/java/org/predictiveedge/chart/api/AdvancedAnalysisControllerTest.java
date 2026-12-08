@@ -51,14 +51,18 @@ class AdvancedAnalysisControllerTest {
             assertThat(bundle.userId()).isEqualTo(userId);
             assertThat(bundle.goldenCopy()).isEqualTo(goldenCopy);
             assertThat(bundle.fiaReasoning()).isEqualTo("Volume was below average.");
+            assertThat(bundle.backtestResult()).isEqualTo("40 trades.");
             return review;
         }, json);
 
         assertThatThrownBy(() -> controller.analyze(identity, sourceRunId,
-                new AdvancedAnalysisController.ReviewRequest(false, "Saved FIA")))
+                new AdvancedAnalysisController.ReviewRequest(false, "Saved FIA", null)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> controller.analyze(identity, sourceRunId,
+                new AdvancedAnalysisController.ReviewRequest(true, " ", "40 trades.")))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(controller.analyze(identity, sourceRunId,
-                new AdvancedAnalysisController.ReviewRequest(true, "  Volume was below average.  "))).isEqualTo(review);
+                new AdvancedAnalysisController.ReviewRequest(true, "  Volume was below average.  ", "  40 trades.  "))).isEqualTo(review);
 
         var capture = ArgumentCaptor.forClass(AnalysisRunHistoryStore.StoredAnalysisRun.class);
         verify(store).append(capture.capture());
@@ -72,5 +76,6 @@ class AdvancedAnalysisControllerTest {
         assertThat(savedPayload.path("symbols").get(0).asText()).isEqualTo("INFY");
         assertThat(savedPayload.path("review").path("recommendation").asText()).isEqualTo("WAIT");
         assertThat(savedPayload.path("fiaReasoning").asText()).isEqualTo("Volume was below average.");
+        assertThat(savedPayload.path("backtestResult").asText()).isEqualTo("40 trades.");
     }
 }

@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  automationRowId, AutomationCandidate, AutomationDataSource, AutomationRun, AutomationRunItem, createAutomationDataSource, newRunItem, riskBudget,
+  automationRowId, AutomationCandidate, AutomationDataSource, AutomationRun, AutomationRunItem, createAutomationDataSource,
+  finalLevelTwoReview, findAutomationRun, newRunItem, riskBudget,
   TradeAction, TradePlan, tradePlan, TradeRecommendation, validRiskSettings,
 } from './automation';
 import { LevelTwoDetails } from './LevelTwoDetails';
@@ -25,6 +26,7 @@ const istDate = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata
 const displayDate = (isoDate: string) => new Intl.DateTimeFormat('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${isoDate}T00:00:00Z`));
 const displayTime = (timestamp: string) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }).format(new Date(timestamp));
 const runId = () => `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const FYERS_AUTOMATE = 'https://fyers.in/web/automate';
 
 function tradeSummary(recommendation: TradeRecommendation, plan: TradePlan) {
   return `${recommendation.action} · Entry ${price(recommendation.entry)} · Stop ${price(recommendation.stopLoss)} · T1 ${price(recommendation.target1)} · T2 ${price(recommendation.target2)} · Qty ${plan.quantity} · Planned risk ${rupees(plan.plannedLoss)}`;
@@ -45,6 +47,7 @@ export function AutomationWorkspace({ userId, accessToken, candidates, dataSourc
   const [view, setView] = useState<View>(candidates?.length ? 'current' : 'history');
   const [run, setRun] = useState<AutomationRun>();
   const currentRun = useRef<AutomationRun | undefined>(undefined);
+  const runsById = useRef(new Map<string, AutomationRun>());
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -55,15 +58,19 @@ export function AutomationWorkspace({ userId, accessToken, candidates, dataSourc
     let mounted = true;
     const tradingDate = istDate();
     setView('current'); setLoading(true); setError('');
-    dataSource.loadRecommendations({ tradingDate, candidates })
-      .then(async (recommendations) => {
-        if (!mounted) return;
-        const now = new Date().toISOString();
-        const created: AutomationRun = { id: runId(), tradingDate, createdAt: now, updatedAt: now, source: 'INTRADAY_LIST', settings: { capital: 100000, riskPercent: 1 }, items: recommendations.map(newRunItem) };
-        currentRun.current = created;
-        setRun(created);
-        await dataSource.saveRun(created);
-      })
+    void (async () => {
+      const saved = await dataSource.listRuns();
+      if (!mounted) return;
+      const existing = findAutomationRun(saved, tradingDate, candidates);
+      if (existing) return openRun(existing);
+      const recommendations = await dataSource.loadRecommendations({ tradingDate, candidates });
+      if (!mounted) return;
+      const now = new Date().toISOString();
+      const created: AutomationRun = { id: runId(), tradingDate, createdAt: now, updatedAt: now,
+        source: 'INTRADAY_LIST', settings: { capital: 100000, riskPercent: 1 }, items: recommendations.map(newRunItem) };
+      openRun(created);
+      await dataSource.saveRun(created);
+    })()
       .catch((failure) => mounted && setError(failure instanceof Error ? failure.message : 'Recommendations could not be loaded.'))
       .finally(() => mounted && setLoading(false));
     return () => { mounted = false; };
@@ -74,33 +81,43 @@ export function AutomationWorkspace({ userId, accessToken, candidates, dataSourc
     let mounted = true;
     setLoading(true); setError('');
     dataSource.listRuns()
-      .then((items) => mounted && setRuns(items))
+      .then(items => { if (mounted) setRuns(items.map(item => runsById.current.get(item.id) ?? item)); })
       .catch((failure) => mounted && setError(failure instanceof Error ? failure.message : 'Automation history could not be loaded.'))
       .finally(() => mounted && setLoading(false));
     return () => { mounted = false; };
   }, [dataSource, view]);
 
   function changeRun(id: string, change: (current: AutomationRun) => AutomationRun) {
-    const current = currentRun.current;
-    if (current?.id !== id) return;
+    const current = runsById.current.get(id);
+    if (!current) return;
     const updated = { ...change(current), updatedAt: new Date().toISOString() };
-    currentRun.current = updated;
-    setRun(updated);
-    void dataSource.saveRun(updated).catch((failure) => setError(failure instanceof Error ? failure.message : 'The automation run could not be saved.'));
+    runsById.current.set(id, updated);
+    if (currentRun.current?.id === id) {
+      currentRun.current = updated;
+      setRun(updated);
+    }
+    setRuns(items => items.map(item => item.id === id ? updated : item));
+    void dataSource.saveRun(updated).catch(() => setError('This browser could not save the Automation run.'));
   }
 
-  function openRun(item: AutomationRun) { currentRun.current = item; setRun(item); setView('current'); }
+  function openRun(item: AutomationRun) {
+    const latest = runsById.current.get(item.id) ?? item;
+    runsById.current.set(item.id, latest);
+    currentRun.current = latest;
+    setRun(latest);
+    setView('current');
+  }
 
   return <div className="automation-workspace-page">
     <nav className="aw-views" aria-label="Automation views"><button type="button" className={view === 'current' ? 'active' : ''} onClick={() => setView('current')}>Current processing</button><button type="button" className={view === 'history' ? 'active' : ''} onClick={() => setView('history')}>Automation History</button>{onOpenStockSearch && <button type="button" className="aw-secondary aw-stock-search-link" onClick={onOpenStockSearch}>Stock Search →</button>}</nav>
     {error && <p className="aw-warning" role="alert">⚠ {error}</p>}
 
     {view === 'history' && <AutomationHistory runs={runs} loading={loading} activeRunId={run?.id} onOpen={openRun} onOpenStockSearch={onOpenStockSearch} />}
-    {view === 'current' && (run
-      ? <AutomationRunView key={run.id} run={run} dataSource={dataSource} onChange={change => changeRun(run.id, change)} />
-      : <div className="aw-empty-state"><span>▷</span><h2>{loading ? 'Preparing automation run…' : 'No automation run in progress'}</h2>{!loading && <p>Add stocks to today's Intraday List on Stock Search and press <b>Automate</b>, or open a past run from History.</p>}{!loading && onOpenStockSearch && <button type="button" className="aw-primary" onClick={onOpenStockSearch}>Open Stock Search</button>}</div>)}
+    {run && <div hidden={view !== 'current'}><AutomationRunView key={run.id} run={run} dataSource={dataSource}
+      onChange={change => changeRun(run.id, change)} /></div>}
+    {view === 'current' && !run && <div className="aw-empty-state"><span>▷</span><h2>{loading ? 'Preparing automation run…' : 'No automation run in progress'}</h2>{!loading && <p>Add stocks to today's Intraday List on Stock Search and press <b>Automate</b>, or open a past run from History.</p>}{!loading && onOpenStockSearch && <button type="button" className="aw-primary" onClick={onOpenStockSearch}>Open Stock Search</button>}</div>}
 
-    <p className="aw-disclaimer">{dataSource.label}. Manual review does not substitute for AI-generated final reconciliation.</p>
+    <p className="aw-disclaimer">{dataSource.label} Save FIA before running Level 2.</p>
   </div>;
 }
 
@@ -111,7 +128,7 @@ function AutomationHistory({ runs, loading, activeRunId, onOpen, onOpenStockSear
     <div className="aw-scroll"><table className="aw-table aw-history"><thead><tr><th>Run</th><th>Stocks</th><th>FIA Reviewed</th><th>Final Saved</th><th>Backtests</th><th>Capital / Risk</th><th>Last Updated</th><th /></tr></thead>
       <tbody>{runs.map((item) => {
         const fia = item.items.filter((row) => row.fiaSaved).length;
-        const final = item.items.filter((row) => row.finalSaved).length;
+        const final = item.items.filter(finalLevelTwoReview).length;
         const backtests = item.items.filter((row) => row.backtestStatus).length;
         return <tr key={item.id} className={item.id === activeRunId ? 'active' : ''}>
           <td><b>{displayDate(item.tradingDate)}</b><small>Started {displayTime(item.createdAt)}</small></td>
@@ -137,8 +154,8 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
   const [reviewing, setReviewing] = useState<string>();
   const [tab, setTab] = useState<Tab>('analysis');
   const [notice, setNotice] = useState('');
-  const [fiaDraft, setFiaDraft] = useState('');
-  const [finalDraft, setFinalDraft] = useState('');
+  const [fiaDrafts, setFiaDrafts] = useState<Record<string, string>>({});
+  const [backtestDrafts, setBacktestDrafts] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<string>();
   const [editForm, setEditForm] = useState<EditForm>();
   const [editError, setEditError] = useState('');
@@ -149,8 +166,9 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
   const active = rows.find((row) => automationRowId(row.recommendation) === activeSymbol);
   const activePlan = active ? tradePlan(active.recommendation, settings, active.quantityOverride) : undefined;
 
-  // Keep the review text boxes in sync with the stock being reviewed.
-  useEffect(() => { setFiaDraft(active?.fiaReasoning ?? ''); setFinalDraft(active?.finalReasoning ?? ''); }, [activeSymbol, active?.fiaReasoning, active?.finalReasoning]);
+  const fiaDraft = fiaDrafts[activeSymbol] ?? active?.fiaReasoning ?? '';
+  const backtestDraft = backtestDrafts[activeSymbol] ?? active?.backtestResult ?? '';
+  const finalReview = active ? finalLevelTwoReview(active) : undefined;
 
   const selectedRows = rows.filter((row) => row.selected);
   const plans = selectedRows.map((row) => tradePlan(row.recommendation, settings, row.quantityOverride));
@@ -183,15 +201,17 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
 
   async function requestLevelTwo(row: Row) {
     const levelOneRunId = row.recommendation.levelOneRunId;
-    if (!levelOneRunId || pendingLevelTwo.current) return;
-    const fiaReasoning = row.fiaSaved ? row.fiaReasoning : undefined;
+    const fiaReasoning = row.fiaSaved ? row.fiaReasoning.trim() : '';
+    if (!levelOneRunId || !fiaReasoning || pendingLevelTwo.current) return;
+    const backtestResult = row.backtestResult;
     pendingLevelTwo.current = true;
     setReviewing(levelOneRunId);
     setNotice('');
     try {
-      const levelTwo = await dataSource.reviewLevelTwo({ levelOneRunId, fiaReasoning });
+      const levelTwo = await dataSource.reviewLevelTwo({ levelOneRunId, fiaReasoning, backtestResult });
       updateRow(levelOneRunId, current => ({ ...current, levelTwo, levelTwoFiaReasoning: fiaReasoning,
-        finalSaved: false, finalReasoning: '', backtestStatus: undefined }));
+        levelTwoBacktestResult: backtestResult, finalSaved: current.fiaReasoning.trim() === fiaReasoning,
+        finalReasoning: levelTwo.rationale }));
       setNotice(`Level 2 review saved for ${row.recommendation.symbol}.`);
     } catch (failure) {
       setNotice(failure instanceof Error ? failure.message : 'Level 2 analysis could not be completed.');
@@ -211,26 +231,23 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
     const reasoning = fiaDraft.trim();
     if (!active) return;
     if (!reasoning) return setNotice('Enter the FIA reasoning before saving.');
-    updateRow(automationRowId(active.recommendation), (row) => ({ ...row, fiaReasoning: reasoning, fiaSaved: true, finalSaved: false, finalReasoning: '' }));
+    updateRow(activeSymbol, row => ({ ...row, fiaReasoning: reasoning, fiaSaved: true,
+      finalSaved: row.levelTwoFiaReasoning === reasoning && Boolean(row.levelTwo) }));
+    setFiaDrafts(current => ({ ...current, [activeSymbol]: reasoning }));
     setNotice(`FIA review saved for ${active.recommendation.symbol}.`);
   }
 
-  function saveFinal() {
-    const reasoning = finalDraft.trim();
-    if (!active) return;
-    if (!active.fiaSaved) return setNotice('Save the FIA review first.');
-    if (!reasoning) return setNotice('Enter the final assessment before saving.');
-    updateRow(automationRowId(active.recommendation), (row) => ({ ...row, finalReasoning: reasoning, finalSaved: true }));
-    setNotice(`Final recommendation saved for ${active.recommendation.symbol}.`);
+  function saveBacktestResult() {
+    const backtestResult = backtestDraft.trim();
+    if (!active || !backtestResult) return setNotice('Enter the backtest result before saving.');
+    updateRow(activeSymbol, row => ({ ...row, backtestResult, backtestStatus: 'SAVED' }));
+    setBacktestDrafts(current => ({ ...current, [activeSymbol]: backtestResult }));
+    setNotice(`Backtest result saved for ${active.recommendation.symbol}.`);
   }
 
-  async function submitBacktest() {
-    if (!active || !activePlan) return;
-    try {
-      const result = await dataSource.submitBacktest({ recommendation: active.recommendation, plan: activePlan, settings });
-      if (result.accepted) updateRow(automationRowId(active.recommendation), (row) => ({ ...row, backtestStatus: 'SUBMITTED' }));
-      setNotice(result.message);
-    } catch (failure) { setNotice(failure instanceof Error ? failure.message : 'Backtest could not be submitted.'); }
+  function openBacktesting() {
+    window.open(FYERS_AUTOMATE, '_blank', 'noopener,noreferrer');
+    setTab('backtest');
   }
 
   function openEdit(symbol: string) {
@@ -253,7 +270,7 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
     if (draft.confidence !== null && !(draft.confidence >= 0 && draft.confidence <= 100)) return setEditError('Confidence must be between 0 and 100.');
     updateRow(automationRowId(row.recommendation), current => ({
       ...current,
-      recommendation: draft,
+      recommendation: { ...draft, levelOneReasoning: current.recommendation.levelOneReasoning ?? current.recommendation.reasoning },
       quantityOverride: quantity === plan.suggestedQuantity ? null : quantity,
     }));
     setEditing(undefined);
@@ -261,7 +278,6 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
   }
 
   const stockPicker = <select aria-label="Stock under review" value={activeSymbol} onChange={(event) => setActiveSymbol(event.target.value)}>{rows.map((row) => <option key={automationRowId(row.recommendation)} value={automationRowId(row.recommendation)}>{row.recommendation.symbol} · {row.recommendation.category}</option>)}</select>;
-  const backtestBlocked = !active?.finalSaved || !activePlan?.valid || capitalUsed > settings.capital || !validRiskSettings(settings);
 
   return <div className="aw-run">
     <section className="aw-card">
@@ -281,7 +297,7 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
     </section>
     {portfolioWarning && <p className="aw-warning" role="alert">⚠ {portfolioWarning}</p>}
 
-    <nav className="aw-tabs" role="tablist" aria-label="Automation review steps">{tabs.map((item) => <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} className={tab === item.id ? 'active' : ''} onClick={() => setTab(item.id)}>{item.label}</button>)}</nav>
+    <nav className="aw-tabs" role="tablist" aria-label="Automation review steps">{tabs.map((item) => <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} className={tab === item.id ? 'active' : ''} onClick={() => item.id === 'backtest' ? openBacktesting() : setTab(item.id)}>{item.label}</button>)}</nav>
 
     {tab === 'analysis' && <>
       <section className="aw-card">
@@ -291,7 +307,7 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
             <td><label className="aw-symbol"><input type="checkbox" checked={row.selected} onChange={(event) => updateRow(id, (current) => ({ ...current, selected: event.target.checked }))} /><b>{r.symbol}</b></label><Stage row={row} /></td>
             <td>{displayDate(r.tradingDate)}<small>{r.category}</small></td>
             <td><span className="aw-rank">#{r.rank}</span><small>{row.levelTwo ? `${row.levelTwo.confidencePercent}% Level 2 confidence` : r.confidence === null ? '—' : `${r.confidence}% confidence`}</small></td>
-            <td><button type="button" className="aw-link" onClick={() => viewReasoning(id)}>View reasoning</button></td>
+            <td><button type="button" className="aw-link" onClick={() => viewReasoning(id)}>Level 1 AI Reasoning</button></td>
             <td><span className={`aw-action ${r.action.toLowerCase()}`}>{r.action}</span><small>{price(r.entry)}</small></td>
             <td>{price(r.stopLoss)}</td>
             <td>{price(r.target1)}<small>{price(r.target2)}</small></td>
@@ -299,33 +315,31 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
             <td><span className="positive">+{rupees(plan.expectedProfit)}</span><small className="negative">−{rupees(plan.plannedLoss)}</small></td>
             <td>{plan.rewardToRisk === undefined ? '—' : `${plan.rewardToRisk.toFixed(2)}:1`}</td>
             <td><div className="aw-row-actions">{r.levelOneRunId && <button type="button" className="aw-primary"
-              disabled={!!reviewing} onClick={() => void requestLevelTwo(row)}>
+              disabled={!!reviewing || !row.fiaSaved || !row.fiaReasoning.trim()}
+              title={!row.fiaSaved ? 'Save the FIA review first' : undefined} onClick={() => void requestLevelTwo(row)}>
               {reviewing === id ? 'Running Level 2…' : row.levelTwo ? 'Run Level 2 again' : 'Run Level 2'}
             </button>}<button type="button" className="aw-secondary" onClick={() => openEdit(id)}>Edit</button><button type="button" className="aw-primary" onClick={() => openFiaReview(id)}>FIA Review</button></div></td>
           </tr>; })}
           {rows.length === 0 && <tr className="aw-empty"><td colSpan={11}>No recommendations in this run.</td></tr>}</tbody></table></div>
       </section>
       <section ref={reasoningPanel} className="aw-card">
-        <header><span>☰</span><h2>Level 2 AI Reasoning</h2>{stockPicker}</header>
-        <p className="aw-body">{active ? <><b>{active.recommendation.levelOneRunId ? 'Level 1 recommendation' : 'Legacy run'}: </b>{active.recommendation.reasoning}</>
+        <header><span>☰</span><h2>Level 1 AI Reasoning</h2>{stockPicker}</header>
+        <p className="aw-body">{active ? <><b>{active.recommendation.levelOneRunId ? 'Level 1 recommendation' : 'Legacy run'}: </b>{active.recommendation.levelOneReasoning ?? active.recommendation.reasoning}</>
           : 'Select a stock to read its reasoning.'}</p>
-        {active?.recommendation.levelOneRunId && <div className="aw-panel-body">
-          {active.levelTwo ? <><LevelTwoDetails review={active.levelTwo} />
-            {active.levelTwoFiaReasoning && <p>FIA input used: {active.levelTwoFiaReasoning}</p>}</>
-            : <p>Run Level 2 when ready. A saved FIA review is included when available.</p>}
-        </div>}
       </section>
     </>}
 
     {tab === 'fia' && active && activePlan && <section className="aw-card">
       <header><span>F</span><h2>FYERS FIA Review</h2>{stockPicker}</header>
       <div className="aw-panel-body">
-        <div className="aw-setup"><b>{active.recommendation.symbol}</b><p>{tradeSummary(active.recommendation, activePlan)}</p><p className="aw-muted">{active.levelTwo ? 'Level 2 reasoning' : 'Level 1 reasoning'}: {active.levelTwo?.rationale ?? active.recommendation.reasoning}</p></div>
+        <div className="aw-setup"><b>{active.recommendation.symbol}</b>{active.fiaSaved && <p>{active.fiaReasoning}</p>}</div>
         <a className="aw-secondary aw-fia-link" href="https://fyers.in/web/fia" target="_blank" rel="noopener noreferrer"
           onClick={() => { if (!active.fiaRequested) openFiaReview(activeSymbol); }}>
           {active.fiaRequested ? 'Request FIA Review again' : 'Request FIA Review'}
         </a>
-        <label className="aw-field">FIA reasoning<textarea maxLength={4000} value={fiaDraft} onChange={(event) => setFiaDraft(event.target.value)} placeholder="Paste the FYERS FIA response for this stock here." /></label>
+        <label className="aw-field">FIA reasoning<textarea maxLength={4000} value={fiaDraft}
+          onChange={event => { const value = event.target.value; setFiaDrafts(current => ({ ...current, [activeSymbol]: value })); }}
+          placeholder="Paste the FYERS FIA response for this stock here." /></label>
         <div className="aw-buttons"><button type="button" className="aw-primary" onClick={() => void saveFia()}>Save FIA Review</button><button type="button" className="aw-secondary" disabled={!active.fiaSaved} onClick={() => setTab('final')}>Final Review →</button></div>
       </div>
     </section>}
@@ -333,11 +347,15 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
     {tab === 'final' && active && activePlan && <section className="aw-card">
       <header><span>✓</span><h2>Final Review / Recommendation</h2>{stockPicker}</header>
       <div className="aw-panel-body">
-        {active.fiaSaved
-          ? <div className="aw-compare"><div><small>{active.levelTwo ? 'LEVEL 2 AI' : 'LEVEL 1'}</small><p>{active.levelTwo?.rationale ?? active.recommendation.reasoning}</p></div><div><small>FIA REVIEW</small><p>{active.fiaReasoning}</p></div><div className="wide"><small>TRADE</small><p>{tradeSummary(active.recommendation, activePlan)} · Expected profit {rupees(activePlan.expectedProfit)}</p></div></div>
-          : <p className="aw-blocked">Save the FIA review for {active.recommendation.symbol} before the final review.</p>}
-        <label className="aw-field">Final assessment / resolution<textarea value={finalDraft} disabled={!active.fiaSaved} onChange={(event) => setFinalDraft(event.target.value)} placeholder="Compare the Level 2 AI and FIA reasoning; record the final decision or NO TRADE." /></label>
-        <div className="aw-buttons"><button type="button" className="aw-primary" disabled={!active.fiaSaved} onClick={() => void saveFinal()}>Save Final Recommendation</button><button type="button" className="aw-secondary" disabled={!active.finalSaved} onClick={() => setTab('backtest')}>Backtesting →</button></div>
+        {finalReview
+          ? <div className="aw-compare">
+            <div><small>LEVEL 2 AI</small><LevelTwoDetails review={finalReview} /></div>
+            <div><small>FIA REVIEW</small><p>{active.levelTwoFiaReasoning}</p></div>
+            {active.levelTwoBacktestResult && <div className="wide"><small>BACKTEST RESULT USED</small><p>{active.levelTwoBacktestResult}</p></div>}
+            <div className="wide"><small>TRADE</small><p>{tradeSummary(active.recommendation, activePlan)} · Expected profit {rupees(activePlan.expectedProfit)}</p></div>
+          </div>
+          : <p className="aw-blocked">{active.fiaSaved ? 'Run Level 2 to generate the final review.' : 'Save the FIA review before running Level 2.'}</p>}
+        <div className="aw-buttons"><button type="button" className="aw-secondary" onClick={openBacktesting}>Backtesting →</button></div>
       </div>
     </section>}
 
@@ -345,14 +363,20 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
       <section className="aw-card">
         <header><span>▣</span><h2>Backtesting &amp; Execution</h2>{stockPicker}</header>
         <div className="aw-panel-body">
-          <div className="aw-setup"><b>{active.recommendation.symbol}</b><p>{tradeSummary(active.recommendation, activePlan)}</p><p className={active.finalSaved ? 'positive' : 'aw-muted'}>Status: {active.finalSaved ? 'Final assessment saved' : 'Final assessment pending'}</p></div>
-          <div className="aw-buttons"><button type="button" className="aw-primary" disabled={backtestBlocked} onClick={() => void submitBacktest()}>Submit to FYERS Backtesting</button></div>
-          {backtestBlocked && <p className="aw-muted small">Backtesting needs a saved final assessment, a valid trade, capital that covers the selected positions and valid risk settings.</p>}
+          <div className="aw-setup"><b>{active.recommendation.symbol}</b><p>{tradeSummary(active.recommendation, activePlan)}</p><p className={finalReview ? 'positive' : 'aw-muted'}>Status: {finalReview ? 'Final assessment saved' : 'Final assessment pending'}</p></div>
+          <div className="aw-buttons"><a className="aw-primary aw-fia-link" href={FYERS_AUTOMATE} target="_blank" rel="noopener noreferrer">Open FYERS Automate</a></div>
         </div>
       </section>
       <section className="aw-card">
         <header><span>◷</span><h2>Backtest Results</h2></header>
-        <div className="aw-panel-body"><p className="aw-muted">Awaiting authorized FYERS integration. Win rate, drawdown, profit factor, slippage and historical trades will appear here.</p><div className="aw-buttons"><button type="button" className="aw-primary" disabled>Approve Live Order</button></div></div>
+        <div className="aw-panel-body">
+          <label className="aw-field">Backtest result (optional)
+            <textarea maxLength={4000} value={backtestDraft} placeholder="Paste the FYERS backtest result for this stock."
+              onChange={event => { const value = event.target.value; setBacktestDrafts(current => ({ ...current, [activeSymbol]: value })); }} />
+          </label>
+          <div className="aw-buttons"><button type="button" className="aw-primary" onClick={saveBacktestResult}>Save Backtest Result</button>
+            <button type="button" className="aw-primary" disabled>Approve Live Order</button></div>
+        </div>
       </section>
     </>}
 
@@ -374,6 +398,6 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
 }
 
 function Stage({ row }: { row: Row }) {
-  const [label, tone] = row.finalSaved ? ['Final saved', 'done'] : row.fiaSaved ? ['FIA saved', 'progress'] : row.fiaRequested ? ['FIA requested', 'progress'] : row.levelTwo ? ['Level 2 saved', 'done'] : row.recommendation.levelOneRunId ? ['Level 1 ready', 'idle'] : ['Legacy run', 'idle'];
+  const [label, tone] = finalLevelTwoReview(row) ? ['Final saved', 'done'] : row.fiaSaved ? ['FIA saved', 'progress'] : row.fiaRequested ? ['FIA requested', 'progress'] : row.recommendation.levelOneRunId ? ['Level 1 ready', 'idle'] : ['Legacy run', 'idle'];
   return <span className={`aw-stage ${tone}`}>{label}</span>;
 }

@@ -30,11 +30,12 @@ export type LevelTwoReview = {
   risks: string[];
 };
 
-type SavedLevelTwoReview = { levelOneRunId: string; symbols: string[]; review: LevelTwoReview; fiaReasoning?: string };
+type SavedLevelTwoReview = { levelOneRunId: string; symbols: string[]; review: LevelTwoReview; fiaReasoning?: string; backtestResult?: string };
 
 async function failure(response: Response) {
-  const payload = await response.json().catch(() => ({})) as { message?: string };
-  return new Error(payload.message ?? `Analysis history request failed (HTTP ${response.status}).`);
+  const payload = await response.json().catch(() => ({})) as { message?: string; fieldErrors?: { message?: string }[] };
+  return new Error(payload.fieldErrors?.find(field => field.message)?.message
+    ?? payload.message ?? `Analysis history request failed (HTTP ${response.status}).`);
 }
 
 export async function loadAnalysisHistory(accessToken: string, offset = 0, date = '', category = '') {
@@ -48,11 +49,11 @@ export async function loadAnalysisHistory(accessToken: string, offset = 0, date 
   return response.json() as Promise<AnalysisHistorySummary[]>;
 }
 
-export async function runLevelTwoReview(accessToken: string, runId: string, fiaReasoning?: string) {
+export async function runLevelTwoReview(accessToken: string, runId: string, fiaReasoning: string, backtestResult?: string) {
   const response = await authenticatedFetch(`/api/chart-intelligence/v1/analysis-history/${encodeURIComponent(runId)}/advanced`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ manuallyRequested: true, fiaReasoning }),
+    body: JSON.stringify({ manuallyRequested: true, fiaReasoning, backtestResult }),
   });
   if (response.status === 404) throw new Error('Level 2 review is unavailable. Check the server’s Level 2 provider configuration and the saved Level 1 run.');
   if (!response.ok) throw await failure(response);

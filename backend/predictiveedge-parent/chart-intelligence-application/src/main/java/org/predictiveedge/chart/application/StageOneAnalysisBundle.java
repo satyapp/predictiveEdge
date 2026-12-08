@@ -13,10 +13,11 @@ public record StageOneAnalysisBundle(
         UUID analysisId,
         UUID userId,
         StageOneGoldenCopy goldenCopy,
-        String fiaReasoning) {
+        String fiaReasoning,
+        String backtestResult) {
 
     public StageOneAnalysisBundle(UUID analysisId, UUID userId, StageOneGoldenCopy goldenCopy) {
-        this(analysisId, userId, goldenCopy, null);
+        this(analysisId, userId, goldenCopy, null, null);
     }
 
     public StageOneAnalysisBundle {

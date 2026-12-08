@@ -147,7 +147,6 @@ function BrokerWorkspace({ session, onSignedOut }: { session: AuthSession; onSig
   const [busy, setBusy] = useState(false);
   const [workspacePage, setWorkspacePage] = useState<WorkspacePage>('SEARCH');
   const [automationCandidates, setAutomationCandidates] = useState<AutomationCandidate[]>();
-  const [automationVisit, setAutomationVisit] = useState(0);
 
   function openWorkspacePage(page: WorkspacePage) {
     setWorkspacePage(page);
@@ -206,11 +205,11 @@ function BrokerWorkspace({ session, onSignedOut }: { session: AuthSession; onSig
   const focusedPage = stockPage || workspacePage === 'AUTOMATION' || workspacePage === 'HISTORY';
   return <main className={`workspace workspace-shell ${stockPage ? 'stock-search-workspace' : ''} ${workspacePage === 'AUTOMATION' || workspacePage === 'HISTORY' ? 'automation-workspace' : ''}`}><WorkspaceSidebar page={workspacePage} onChange={openWorkspacePage} /><div className="workspace-stage"><header><div><small>TRADING WORKSPACE</small><b>{pageTitle}</b></div><span className="workspace-user">{session.user.displayName.slice(0, 2).toUpperCase()}</span><button className="secondary" onClick={signOut} disabled={busy}>Sign out</button></header><section className="workspace-content">
     {!focusedPage && <div className="workspace-heading"><p className="eyebrow">TRADING WORKSPACE</p><h1>Welcome, {session.user.displayName}</h1><p>Connect market data, validate strategies in simulation, and keep live execution locked.</p></div>}
-    <div hidden={!stockPage}><StockSearchPage session={session} showListOnly={workspacePage === 'LIST'} onAutomate={(candidates) => { setAutomationCandidates(candidates); setAutomationVisit((visit) => visit + 1); setWorkspacePage('AUTOMATION'); }} /></div>
-    {(workspacePage === 'AUTOMATION' || automationCandidates) && <div hidden={workspacePage !== 'AUTOMATION'}>
-      <AutomationWorkspace key={automationVisit} userId={session.user.id} accessToken={session.accessToken}
+    <div hidden={!stockPage}><StockSearchPage session={session} showListOnly={workspacePage === 'LIST'} onAutomate={(candidates) => { setAutomationCandidates(candidates); setWorkspacePage('AUTOMATION'); }} /></div>
+    <div hidden={workspacePage !== 'AUTOMATION'}>
+      <AutomationWorkspace userId={session.user.id} accessToken={session.accessToken}
         candidates={automationCandidates} onOpenStockSearch={() => openWorkspacePage('SEARCH')} />
-    </div>}
+    </div>
     {workspacePage === 'HISTORY' && <AnalysisHistoryPage accessToken={session.accessToken} />}
     {workspacePage === 'MANUAL' && <MarketIntelligenceDashboard session={session} broker={broker} />}
     {workspacePage === 'INTRADAY' && <IntradayOpportunityEngine session={session} broker={broker}

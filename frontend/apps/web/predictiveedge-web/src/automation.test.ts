@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createLocalAutomationDataSource, isValidTradeSequence, suggestedQuantity, tradePlan, TradeRecommendation } from './automation';
+import { AutomationRun, createLocalAutomationDataSource, finalLevelTwoReview, findAutomationRun,
+  isValidTradeSequence, newRunItem, suggestedQuantity, tradePlan, TradeRecommendation } from './automation';
 
 const buy: TradeRecommendation = { symbol: 'ICICIBANK', tradingDate: '2026-11-23', category: 'VWAP Breakout', rank: 1, confidence: 86, action: 'BUY', entry: 1616, stopLoss: 1607, target1: 1630, target2: 1640, reasoning: '' };
 const sell: TradeRecommendation = { ...buy, symbol: 'RELIANCE', action: 'SELL', entry: 1460, stopLoss: 1472, target1: 1442, target2: 1430 };
@@ -50,18 +51,40 @@ describe('automation trade plan', () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
-  it('sends only the explicitly requested Level 2 review and optional saved FIA input', async () => {
+  it('requires saved FIA input and sends the backtest only when supplied', async () => {
     const calls = vi.fn(async () => Response.json({ recommendation: 'WAIT' }));
     vi.stubGlobal('fetch', calls);
     try {
       const source = createLocalAutomationDataSource('test-user', 'token');
-      await source.reviewLevelTwo({ levelOneRunId: 'first' });
-      await source.reviewLevelTwo({ levelOneRunId: 'second', fiaReasoning: 'FIA noted weak volume.' });
+      await expect(source.reviewLevelTwo({ levelOneRunId: 'first', fiaReasoning: ' ' })).rejects.toThrow('Save the FIA review');
+      expect(calls).not.toHaveBeenCalled();
+      await source.reviewLevelTwo({ levelOneRunId: 'first', fiaReasoning: 'FIA noted weak volume.' });
+      await source.reviewLevelTwo({ levelOneRunId: 'second', fiaReasoning: 'FIA noted weak volume.', backtestResult: '40 trades.' });
       expect(calls).toHaveBeenNthCalledWith(1, '/api/chart-intelligence/v1/analysis-history/first/advanced',
-        expect.objectContaining({ method: 'POST', body: JSON.stringify({ manuallyRequested: true }) }));
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ manuallyRequested: true, fiaReasoning: 'FIA noted weak volume.' }) }));
       expect(calls).toHaveBeenNthCalledWith(2, '/api/chart-intelligence/v1/analysis-history/second/advanced',
         expect.objectContaining({ method: 'POST',
-          body: JSON.stringify({ manuallyRequested: true, fiaReasoning: 'FIA noted weak volume.' }) }));
+          body: JSON.stringify({ manuallyRequested: true, fiaReasoning: 'FIA noted weak volume.', backtestResult: '40 trades.' }) }));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('reopens a saved run with its reviews and requires a new Level 2 result when FIA changes', async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value) });
+    try {
+      const source = createLocalAutomationDataSource('test-user');
+      const recommendation = { ...buy, levelOneRunId: 'saved-level-one' };
+      const levelTwo = { modelId: 'model', generatedAt: '2026-11-23T09:00:00Z', confidencePercent: 80,
+        recommendation: 'WAIT', rationale: 'Confirmation is pending.', enhancements: [], risks: [] };
+      const row = { ...newRunItem(recommendation), fiaSaved: true, fiaReasoning: 'Weak volume.',
+        levelTwo, levelTwoFiaReasoning: 'Weak volume.', backtestResult: '40 trades.' };
+      const run: AutomationRun = { id: 'run', tradingDate: buy.tradingDate, createdAt: levelTwo.generatedAt,
+        updatedAt: levelTwo.generatedAt, source: 'INTRADAY_LIST', settings: { capital: 100000, riskPercent: 1 }, items: [row] };
+      await source.saveRun(run);
+      const restored = findAutomationRun(await source.listRuns(), buy.tradingDate, [recommendation]);
+      expect(restored?.items).toEqual([row]);
+      expect(finalLevelTwoReview(restored!.items[0])).toEqual(levelTwo);
+      expect(finalLevelTwoReview({ ...row, fiaReasoning: 'New FIA review.' })).toBeUndefined();
     } finally { vi.unstubAllGlobals(); }
   });
 });
