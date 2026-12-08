@@ -15,6 +15,7 @@ import org.predictiveedge.identity.domain.IdentityFailure;
 
 final class HmacAccessTokenCodec implements AccessTokenCodec {
     private static final String HEADER = encode("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
+    private static final String REFRESH_HEADER = encode("{\"alg\":\"HS256\",\"typ\":\"PE-Refresh\"}");
     private final byte[] secret;
 
     HmacAccessTokenCodec(String secret) {
@@ -24,16 +25,34 @@ final class HmacAccessTokenCodec implements AccessTokenCodec {
 
     @Override
     public String issue(UUID userId, UUID sessionId, Instant expiresAt) {
+        return issue(HEADER, userId, sessionId, expiresAt);
+    }
+
+    @Override
+    public String issueRefresh(UUID userId, UUID sessionId, Instant expiresAt) {
+        return issue(REFRESH_HEADER, userId, sessionId, expiresAt);
+    }
+
+    private String issue(String header, UUID userId, UUID sessionId, Instant expiresAt) {
         String payload = encode(userId + ":" + sessionId + ":" + expiresAt.getEpochSecond());
-        String unsigned = HEADER + "." + payload;
+        String unsigned = header + "." + payload;
         return unsigned + "." + encode(sign(unsigned));
     }
 
     @Override
     public TokenClaims verify(String token, Instant now) {
+        return verify(HEADER, token, now);
+    }
+
+    @Override
+    public TokenClaims verifyRefresh(String token, Instant now) {
+        return verify(REFRESH_HEADER, token, now);
+    }
+
+    private TokenClaims verify(String header, String token, Instant now) {
         try {
             String[] parts = token.split("\\.");
-            if (parts.length != 3 || !HEADER.equals(parts[0])) throw invalid();
+            if (parts.length != 3 || !header.equals(parts[0])) throw invalid();
             String unsigned = parts[0] + "." + parts[1];
             if (!MessageDigest.isEqual(sign(unsigned), Base64.getUrlDecoder().decode(parts[2]))) throw invalid();
             String[] claims = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8).split(":");

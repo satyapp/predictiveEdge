@@ -1,3 +1,5 @@
+import { authenticatedFetch } from './auth';
+
 import { MarketScreenAnalysisResponse } from './marketScreens';
 import { PreOpenAnalysisResponse } from './preopen';
 
@@ -39,7 +41,7 @@ export async function loadAnalysisHistory(accessToken: string, offset = 0, date 
   const query = new URLSearchParams({ limit: '50', offset: String(offset) });
   if (date) query.set('date', date);
   if (category.trim()) query.set('category', category.trim());
-  const response = await fetch(`/api/chart-intelligence/v1/analysis-history?${query}`, {
+  const response = await authenticatedFetch(`/api/chart-intelligence/v1/analysis-history?${query}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!response.ok) throw await failure(response);
@@ -47,7 +49,7 @@ export async function loadAnalysisHistory(accessToken: string, offset = 0, date 
 }
 
 export async function runLevelTwoReview(accessToken: string, runId: string) {
-  const response = await fetch(`/api/chart-intelligence/v1/analysis-history/${encodeURIComponent(runId)}/advanced`, {
+  const response = await authenticatedFetch(`/api/chart-intelligence/v1/analysis-history/${encodeURIComponent(runId)}/advanced`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -57,7 +59,7 @@ export async function runLevelTwoReview(accessToken: string, runId: string) {
 }
 
 export async function loadAnalysisHistoryDetail(accessToken: string, runId: string) {
-  const response = await fetch(`/api/chart-intelligence/v1/analysis-history/${encodeURIComponent(runId)}`, {
+  const response = await authenticatedFetch(`/api/chart-intelligence/v1/analysis-history/${encodeURIComponent(runId)}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!response.ok) throw await failure(response);

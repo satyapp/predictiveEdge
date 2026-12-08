@@ -1,3 +1,5 @@
+import { authenticatedFetch } from './auth';
+
 export type SetupAssessment = {
   venue: string;
   symbol: string;
@@ -75,7 +77,7 @@ export async function analyzePreOpenCsv(input: {
   form.set('tradingDate', input.tradingDate);
   form.set('observedAt', `${input.tradingDate}T09:09:30+05:30`);
   form.set('file', input.file);
-  const response = await fetch('/api/chart-intelligence/v1/pre-open-csv-analyses', {
+  const response = await authenticatedFetch('/api/chart-intelligence/v1/pre-open-csv-analyses', {
     method: 'POST',
     headers: { Authorization: `Bearer ${input.accessToken}` },
     body: form,

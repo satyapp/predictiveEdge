@@ -5,7 +5,9 @@ import static org.predictiveedge.identity.application.IdentityPorts.Verification
 import static org.predictiveedge.identity.application.IdentityPorts.VerificationOutcome.INVALID;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -30,6 +32,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class IdentityService {
+    private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
     private final Store store;
     private final PasswordHasher passwordHasher;
     private final OtpCodec otpCodec;
@@ -153,7 +156,7 @@ public class IdentityService {
         }
     }
 
-    public AuthResult login(LoginCommand command) {
+    public LoginResult login(LoginCommand command) {
         Optional<LoginRecord> candidate = store.findLoginByEmail(normalizeEmail(command.email()));
         boolean passwordMatches = passwordHasher.matches(
                 command.password(),
@@ -168,18 +171,50 @@ public class IdentityService {
         }
 
         var now = clock.instant();
-        var expiresAt = now.plus(policy.accessTokenLifetime());
+        // The market zone has no daylight-saving transitions, so its next midnight is at most 24 hours away.
+        var expiresAt = now.atZone(MARKET_ZONE).toLocalDate().plusDays(1).atStartOfDay(MARKET_ZONE).toInstant();
         var sessionId = UUID.randomUUID();
         store.createSession(sessionId, login.userId(), now, expiresAt);
-        var token = accessTokenCodec.issue(login.userId(), sessionId, expiresAt);
-        return new AuthResult(token, policy.accessTokenLifetime().toSeconds(), sessionId, login.user());
+        var refresh = accessTokenCodec.issueRefresh(login.userId(), sessionId, expiresAt);
+        return new LoginResult(issueAccess(login.user(), sessionId, now, expiresAt), refresh,
+                Duration.between(now, expiresAt).toSeconds());
+    }
+
+    public AuthResult refresh(String refreshToken, UUID sessionId) {
+        Instant now = clock.instant();
+        TokenClaims claims = refreshClaims(refreshToken, sessionId, now);
+        return issueAccess(activeUser(claims, now), sessionId, now, claims.expiresAt());
+    }
+
+    private AuthResult issueAccess(UserAccount user, UUID sessionId, Instant now, Instant sessionExpiry) {
+        Instant expiresAt = now.plus(policy.accessTokenLifetime());
+        if (expiresAt.isAfter(sessionExpiry)) expiresAt = sessionExpiry;
+        return new AuthResult(accessTokenCodec.issue(user.id(), sessionId, expiresAt),
+                Duration.between(now, expiresAt).toSeconds(), sessionId, user);
     }
 
     public AuthenticatedIdentity authenticate(String token) {
-        TokenClaims claims = accessTokenCodec.verify(token, clock.instant());
-        UserAccount user = store.findActiveSessionUser(claims.sessionId(), claims.userId(), clock.instant())
-                .orElseThrow(() -> new IdentityFailure(IdentityFailure.Code.ACCESS_TOKEN_INVALID, "Authentication is required."));
-        return new AuthenticatedIdentity(claims.sessionId(), user);
+        Instant now = clock.instant();
+        TokenClaims claims = accessTokenCodec.verify(token, now);
+        return new AuthenticatedIdentity(claims.sessionId(), activeUser(claims, now));
+    }
+
+    private UserAccount activeUser(TokenClaims claims, Instant now) {
+        return store.findActiveSessionUser(claims.sessionId(), claims.userId(), now)
+                .orElseThrow(IdentityService::invalidAccessToken);
+    }
+
+    private TokenClaims refreshClaims(String token, UUID sessionId, Instant now) {
+        if (token == null || sessionId == null) throw invalidAccessToken();
+        TokenClaims claims = accessTokenCodec.verifyRefresh(token, now);
+        if (!sessionId.equals(claims.sessionId())) throw invalidAccessToken();
+        return claims;
+    }
+
+    public void logoutWithRefresh(String token, UUID sessionId) {
+        Instant now = clock.instant();
+        var claims = refreshClaims(token, sessionId, now);
+        store.revokeSession(claims.sessionId(), now);
     }
 
     public void logout(AuthenticatedIdentity identity) {
@@ -188,6 +223,10 @@ public class IdentityService {
 
     private static IdentityFailure invalidCredentials() {
         return new IdentityFailure(IdentityFailure.Code.INVALID_CREDENTIALS, "Email or password is incorrect.");
+    }
+
+    private static IdentityFailure invalidAccessToken() {
+        return new IdentityFailure(IdentityFailure.Code.ACCESS_TOKEN_INVALID, "Authentication is required.");
     }
 
     private static String normalizeEmail(String email) {
@@ -217,5 +256,6 @@ public class IdentityService {
             String deliveryWarning) {}
     public record ResendResult(String developmentOtp, long expiresInSeconds) {}
     public record AuthResult(String accessToken, long expiresIn, UUID sessionId, UserAccount user) {}
+    public record LoginResult(AuthResult auth, String refreshToken, long refreshExpiresIn) {}
     public record AuthenticatedIdentity(UUID sessionId, UserAccount user) {}
 }

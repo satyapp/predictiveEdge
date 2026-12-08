@@ -1,3 +1,5 @@
+import { authenticatedFetch, requiresIdentity } from './auth';
+
 export type AnalysisHorizon = 'INTRADAY' | 'SHORT_TERM_POSITIONAL' | 'LONG_TERM_POSITIONAL';
 type AnalysisFailure = {
   stage: 'EVIDENCE' | 'REQUEST' | 'AI_PROVIDER' | 'RESPONSE_PROCESSING' | 'APPLICATION'; code: string; detail: string;
@@ -41,9 +43,9 @@ export const horizonLabels: Record<AnalysisHorizon, string> = {
 const root = '/api/chart-intelligence/v1/stock-analysis-views';
 
 async function request<T>(accessToken: string, path: string, method = 'GET', signal?: AbortSignal): Promise<T> {
-  const response = await fetch(root + path, { method, signal, headers: { Authorization: `Bearer ${accessToken}` } });
+  const response = await authenticatedFetch(root + path, { method, signal, headers: { Authorization: `Bearer ${accessToken}` } });
   if (!response.ok) {
-    if (response.status === 401) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
+    if (requiresIdentity(response)) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
     const payload = await response.json().catch(() => ({})) as { message?: string };
     throw new Error(payload.message ?? `Analysis view is unavailable (HTTP ${response.status}).`);
   }

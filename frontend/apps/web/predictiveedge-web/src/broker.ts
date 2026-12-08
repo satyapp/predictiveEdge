@@ -1,3 +1,5 @@
+import { authenticatedFetch } from './auth';
+
 export type BrokerOverview = {
   zerodhaConfigured: boolean;
   zerodhaConnected: boolean;
@@ -11,7 +13,7 @@ export type BrokerOverview = {
 };
 
 async function brokerRequest<T>(path: string, accessToken: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`/api/broker/v1${path}`, {
+  const response = await authenticatedFetch(`/api/broker/v1${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', ...(init.headers ?? {}) },
   });
@@ -36,7 +38,7 @@ export function disconnectZerodhaConnection(accessToken: string) {
 }
 
 export function releaseZerodhaBrowserLease(accessToken: string) {
-  return fetch('/api/broker/v1/zerodha/lease/release', {
+  return authenticatedFetch('/api/broker/v1/zerodha/lease/release', {
     method: 'POST',
     keepalive: true,
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },

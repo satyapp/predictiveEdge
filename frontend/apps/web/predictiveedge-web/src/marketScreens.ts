@@ -1,3 +1,5 @@
+import { authenticatedFetch, requiresIdentity } from './auth';
+
 import type { OllamaAnalysis, StageOneGoldenCopy } from './preopen';
 
 export type MarketScreenType =
@@ -107,7 +109,7 @@ export async function analyzeMarketScreenCsv(input: {
   form.set('historyDays', '90');
   form.set('maximumCandidates', String(input.maximumCandidates ?? 10));
   form.set('file', input.file);
-  const response = await fetch('/api/chart-intelligence/v1/market-screen-csv-analyses/ollama', {
+  const response = await authenticatedFetch('/api/chart-intelligence/v1/market-screen-csv-analyses/ollama', {
     method: 'POST',
     headers: { Authorization: `Bearer ${input.accessToken}` },
     body: form,
@@ -121,11 +123,11 @@ export async function analyzeMarketScreenCsv(input: {
 }
 
 export async function loadLiveMarketScreenCapabilities(accessToken: string) {
-  const response = await fetch('/api/chart-intelligence/v1/live-stock-discovery/capabilities', {
+  const response = await authenticatedFetch('/api/chart-intelligence/v1/live-stock-discovery/capabilities', {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!response.ok) {
-    if (response.status === 401) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
+    if (requiresIdentity(response)) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
     if (response.status === 404) return [] as LiveMarketScreenCapability[];
     throw new Error(`Live NSE MCP capabilities are unavailable (HTTP ${response.status}).`);
   }
@@ -137,13 +139,13 @@ export async function saveIntradayList(input: {
   searchId: string;
   symbols: string[];
 }) {
-  const response = await fetch('/api/chart-intelligence/v1/intraday-lists', {
+  const response = await authenticatedFetch('/api/chart-intelligence/v1/intraday-lists', {
     method: 'POST',
     headers: { Authorization: `Bearer ${input.accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ searchId: input.searchId, symbols: input.symbols }),
   });
   if (!response.ok) {
-    if (response.status === 401) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
+    if (requiresIdentity(response)) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
     const payload = await response.json().catch(() => ({})) as { message?: string; fieldErrors?: { message?: string }[] };
     throw new Error(payload.fieldErrors?.find((value) => value.message)?.message
       ?? payload.message ?? `The intraday list could not be saved (HTTP ${response.status}).`);
@@ -163,7 +165,7 @@ export async function analyzeLiveMarketScreen(input: {
   selectedSymbol?: string;
   screenerCategory?: string;
 }) {
-  const response = await fetch('/api/chart-intelligence/v1/live-stock-discovery/ollama', {
+  const response = await authenticatedFetch('/api/chart-intelligence/v1/live-stock-discovery/ollama', {
     method: 'POST',
     headers: { Authorization: `Bearer ${input.accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -180,7 +182,7 @@ export async function analyzeLiveMarketScreen(input: {
     }),
   });
   if (!response.ok) {
-    if (response.status === 401) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
+    if (requiresIdentity(response)) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
     const payload = await response.json().catch(() => ({})) as { message?: string; fieldErrors?: { message?: string }[] };
     throw new Error(payload.fieldErrors?.find((value) => value.message)?.message
       ?? payload.message ?? `Live market screen could not be analyzed (HTTP ${response.status}).`);
@@ -199,7 +201,7 @@ export async function searchLiveMarketScreen(input: {
   timeframe?: string;
   selectedSymbol?: string;
 }) {
-  const response = await fetch('/api/chart-intelligence/v1/live-stock-discovery/search', {
+  const response = await authenticatedFetch('/api/chart-intelligence/v1/live-stock-discovery/search', {
     method: 'POST',
     headers: { Authorization: `Bearer ${input.accessToken}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -215,7 +217,7 @@ export async function searchLiveMarketScreen(input: {
     }),
   });
   if (!response.ok) {
-    if (response.status === 401) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
+    if (requiresIdentity(response)) throw new Error('Your PredictiveEdge session has expired. Sign out and sign in again.');
     const payload = await response.json().catch(() => ({})) as { message?: string; fieldErrors?: { message?: string }[] };
     throw new Error(payload.fieldErrors?.find((value) => value.message)?.message
       ?? payload.message ?? `FYERS stock search failed (HTTP ${response.status}).`);

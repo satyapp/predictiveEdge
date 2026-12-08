@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { AuthSession, clearStoredSession, loadStoredSession, login, logout, register, Registration, resendVerificationOtp, storeSession, toIndianE164, verifyOtp } from './auth';
+import { AuthSession, clearStoredSession, loadStoredSession, login, logout, register, Registration, resendVerificationOtp, restoreStoredSession, SESSION_EXPIRED, storeSession, toIndianE164, verifyOtp } from './auth';
 import { beginZerodhaConnection, BrokerOverview, disconnectZerodhaConnection, loadBrokerOverview, releaseZerodhaBrowserLease } from './broker';
 import { MarketIntelligenceDashboard } from './MarketIntelligenceDashboard';
 import { IntradayOpportunityEngine } from './IntradayOpportunityEngine';
@@ -229,11 +229,31 @@ export function App() {
   const [screen, setScreen] = useState<Screen>('login');
   const [registration, setRegistration] = useState<Registration>();
   const [session, setSession] = useState<AuthSession | undefined>(() => loadStoredSession());
-  const authenticated = (value: AuthSession) => { storeSession(value); setSession(value); };
+  const [restoring, setRestoring] = useState(() => !loadStoredSession());
+  const [sessionNotice, setSessionNotice] = useState('');
+  const authenticated = (value: AuthSession) => { storeSession(value); setSession(value); setSessionNotice(''); };
   const signedOut = () => { clearStoredSession(); setSession(undefined); };
+  useEffect(() => {
+    const expired = () => {
+      setSession(undefined); setScreen('login');
+      setSessionNotice('Your PredictiveEdge session ended. Sign in to continue.');
+    };
+    window.addEventListener(SESSION_EXPIRED, expired);
+    return () => window.removeEventListener(SESSION_EXPIRED, expired);
+  }, []);
+  useEffect(() => {
+    if (!restoring) return;
+    let active = true;
+    void restoreStoredSession()
+      .then(value => { if (active && value) { storeSession(value); setSession(value); } })
+      .catch(() => { if (active) setSessionNotice('Could not restore your sign-in. You can sign in again.'); })
+      .finally(() => { if (active) setRestoring(false); });
+    return () => { active = false; };
+  }, [restoring]);
   if (session) return <BrokerWorkspace session={session} onSignedOut={signedOut} />;
+  if (restoring) return <main className="workspace"><p role="status">Checking your PredictiveEdge sign-in…</p></main>;
   return <main className="shell"><section className="story"><Brand /><div><p className="eyebrow">ACCOUNTABLE INTELLIGENCE</p><h2>Secure identity before broker connectivity.</h2><p>PredictiveEdge separates identity verification from broker authorization. Your broker credentials never enter this login flow.</p></div><ul><li><b>Amazon SES</b><span>Real email OTP delivery</span></li><li><b>Mock SMS</b><span>Safe development verification</span></li><li><b>Dual verification</b><span>Both channels required</span></li></ul></section><section className="panel">
-    {screen === 'login' && <LoginForm onAuthenticated={authenticated} onRegister={() => setScreen('register')} />}
+    {screen === 'login' && <>{sessionNotice && <p className="notice" role="status">{sessionNotice}</p>}<LoginForm onAuthenticated={authenticated} onRegister={() => setScreen('register')} /></>}
     {screen === 'register' && <RegisterForm onAccepted={(result) => { setRegistration(result); setScreen('verify'); }} onLogin={() => setScreen('login')} />}
     {screen === 'verify' && registration && <VerifyForm registration={registration} onComplete={() => setScreen('login')} />}
   </section></main>;

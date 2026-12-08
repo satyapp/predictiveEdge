@@ -14,6 +14,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,6 +30,8 @@ import org.predictiveedge.identity.application.IdentityPorts.Store;
 import org.predictiveedge.identity.application.IdentityPorts.VerificationOutcome;
 import org.predictiveedge.identity.domain.IdentityFailure;
 import org.predictiveedge.identity.domain.OtpChannel;
+import org.predictiveedge.identity.domain.UserAccount;
+import org.predictiveedge.identity.domain.UserState;
 
 class IdentityServiceTest {
     private final Store store = mock(Store.class);
@@ -78,5 +82,34 @@ class IdentityServiceTest {
                 .isInstanceOf(IdentityFailure.class)
                 .extracting(failure -> ((IdentityFailure) failure).code())
                 .isEqualTo(IdentityFailure.Code.OTP_INVALID);
+    }
+
+    @Test
+    void loginExpiresAtIndianMidnightAndRefreshKeepsTheSameSession() {
+        UUID userId = UUID.randomUUID();
+        Instant now = Instant.parse("2026-07-14T12:00:00Z");
+        Instant midnight = Instant.parse("2026-07-14T18:30:00Z");
+        UserAccount user = mock(UserAccount.class);
+        when(user.id()).thenReturn(userId);
+        when(store.findLoginByEmail("satya@example.com")).thenReturn(Optional.of(
+                new IdentityPorts.LoginRecord(userId, "stored-hash", UserState.ACTIVE, user)));
+        when(passwords.matches("secret", "stored-hash")).thenReturn(true);
+        when(tokens.issueRefresh(eq(userId), any(), eq(midnight))).thenReturn("refresh");
+
+        var login = service.login(new IdentityService.LoginCommand("satya@example.com", "secret"));
+        UUID sessionId = login.auth().sessionId();
+        verify(store).createSession(sessionId, userId, now, midnight);
+        assertThat(login.refreshExpiresIn()).isEqualTo(6 * 3600 + 30 * 60);
+        assertThat(login.auth().expiresIn()).isEqualTo(900);
+
+        when(tokens.verifyRefresh("refresh", now)).thenReturn(new IdentityPorts.TokenClaims(userId, sessionId, midnight));
+        when(store.findActiveSessionUser(sessionId, userId, now)).thenReturn(Optional.of(user), Optional.empty());
+        when(tokens.issue(userId, sessionId, now.plusSeconds(900))).thenReturn("renewed-access");
+        assertThat(service.refresh("refresh", sessionId).accessToken()).isEqualTo("renewed-access");
+        assertThatThrownBy(() -> service.refresh("refresh", UUID.randomUUID())).isInstanceOf(IdentityFailure.class);
+
+        service.logoutWithRefresh("refresh", sessionId);
+        verify(store).revokeSession(sessionId, now);
+        assertThatThrownBy(() -> service.refresh("refresh", sessionId)).isInstanceOf(IdentityFailure.class);
     }
 }

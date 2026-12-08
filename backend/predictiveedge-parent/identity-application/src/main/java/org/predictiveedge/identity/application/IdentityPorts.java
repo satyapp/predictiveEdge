@@ -34,6 +34,8 @@ public final class IdentityPorts {
     public interface AccessTokenCodec {
         String issue(UUID userId, UUID sessionId, Instant expiresAt);
         TokenClaims verify(String token, Instant now);
+        String issueRefresh(UUID userId, UUID sessionId, Instant expiresAt);
+        TokenClaims verifyRefresh(String token, Instant now);
     }
 
     public interface EmailOtpSender {

@@ -1,3 +1,5 @@
+import { authenticatedFetch } from './auth';
+
 export type FyersConnectionStatus = {
   configured: boolean;
   connected: boolean;
@@ -8,7 +10,7 @@ export type FyersConnectionStatus = {
 };
 
 async function request<T>(path: string, accessToken: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`/api/fyers/v1${path}`, {
+  const response = await authenticatedFetch(`/api/fyers/v1${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', ...(init.headers ?? {}) },
   });
