@@ -168,8 +168,12 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
 
   function changeRisk(field: 'capital' | 'riskPercent', value: string) {
     (field === 'capital' ? setCapitalInput : setRiskInput)(value);
-    // Sizing inputs changed: quantity overrides and final decisions are no longer valid.
-    onChange(current => ({ ...current, settings: { ...current.settings, [field]: Math.max(0, Number(value) || 0) }, items: current.items.map((row) => ({ ...row, quantityOverride: null, finalSaved: false, finalReasoning: '' })) }));
+    // Recalculate quantities for the new sizing inputs while keeping the saved reviews.
+    onChange(current => ({
+      ...current,
+      settings: { ...current.settings, [field]: Math.max(0, Number(value) || 0) },
+      items: current.items.map(row => ({ ...row, quantityOverride: null })),
+    }));
   }
 
   function viewReasoning(symbol: string) {
@@ -197,13 +201,10 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
     }
   }
 
-  async function requestFia(symbol = activeSymbol) {
-    const row = rows.find((item) => automationRowId(item.recommendation) === symbol);
-    if (!row) return;
-    setActiveSymbol(symbol); setTab('fia');
-    updateRow(symbol, (current) => ({ ...current, fiaRequested: true }));
-    try { setNotice((await dataSource.requestFiaReview({ recommendation: row.recommendation, plan: tradePlan(row.recommendation, settings, row.quantityOverride) })).message); }
-    catch (failure) { setNotice(failure instanceof Error ? failure.message : 'FIA review could not be requested.'); }
+  function openFiaReview(id: string) {
+    setActiveSymbol(id);
+    setTab('fia');
+    updateRow(id, current => ({ ...current, fiaRequested: true }));
   }
 
   function saveFia() {
@@ -250,9 +251,13 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
     if (!plan.valid) return setEditError(`Invalid entry, stop loss or target order for a ${draft.action} trade.`);
     if (!Number.isInteger(quantity) || quantity < 0 || quantity > plan.suggestedQuantity) return setEditError(`Quantity must be a whole number between 0 and ${plan.suggestedQuantity} for the current capital and risk.`);
     if (draft.confidence !== null && !(draft.confidence >= 0 && draft.confidence <= 100)) return setEditError('Confidence must be between 0 and 100.');
-    updateRow(automationRowId(row.recommendation), () => ({ ...row, recommendation: draft, quantityOverride: quantity === plan.suggestedQuantity ? null : quantity, fiaRequested: false, fiaReasoning: '', fiaSaved: false, finalReasoning: '', finalSaved: false }));
+    updateRow(automationRowId(row.recommendation), current => ({
+      ...current,
+      recommendation: draft,
+      quantityOverride: quantity === plan.suggestedQuantity ? null : quantity,
+    }));
     setEditing(undefined);
-    setNotice(`${draft.symbol} updated. Its FIA and final reviews were cleared.`);
+    setNotice(`${draft.symbol} trade parameters updated. Saved reviews were kept.`);
   }
 
   const stockPicker = <select aria-label="Stock under review" value={activeSymbol} onChange={(event) => setActiveSymbol(event.target.value)}>{rows.map((row) => <option key={automationRowId(row.recommendation)} value={automationRowId(row.recommendation)}>{row.recommendation.symbol} · {row.recommendation.category}</option>)}</select>;
@@ -296,7 +301,7 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
             <td><div className="aw-row-actions">{r.levelOneRunId && <button type="button" className="aw-primary"
               disabled={!!reviewing} onClick={() => void requestLevelTwo(row)}>
               {reviewing === id ? 'Running Level 2…' : row.levelTwo ? 'Run Level 2 again' : 'Run Level 2'}
-            </button>}<button type="button" className="aw-secondary" onClick={() => openEdit(id)}>Edit</button><button type="button" className="aw-primary" onClick={() => void requestFia(id)}>FIA Review</button></div></td>
+            </button>}<button type="button" className="aw-secondary" onClick={() => openEdit(id)}>Edit</button><button type="button" className="aw-primary" onClick={() => openFiaReview(id)}>FIA Review</button></div></td>
           </tr>; })}
           {rows.length === 0 && <tr className="aw-empty"><td colSpan={11}>No recommendations in this run.</td></tr>}</tbody></table></div>
       </section>
@@ -316,8 +321,11 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
       <header><span>F</span><h2>FYERS FIA Review</h2>{stockPicker}</header>
       <div className="aw-panel-body">
         <div className="aw-setup"><b>{active.recommendation.symbol}</b><p>{tradeSummary(active.recommendation, activePlan)}</p><p className="aw-muted">{active.levelTwo ? 'Level 2 reasoning' : 'Level 1 reasoning'}: {active.levelTwo?.rationale ?? active.recommendation.reasoning}</p></div>
-        <button type="button" className="aw-secondary" onClick={() => void requestFia()}>{active.fiaRequested ? 'Request FIA Review again' : 'Request FIA Review'}</button>
-        <label className="aw-field">FIA reasoning<textarea maxLength={4000} value={fiaDraft} onChange={(event) => setFiaDraft(event.target.value)} placeholder="Paste FYERS FIA reasoning here. A future authorised webhook will fill this automatically." /></label>
+        <a className="aw-secondary aw-fia-link" href="https://fyers.in/web/fia" target="_blank" rel="noopener noreferrer"
+          onClick={() => { if (!active.fiaRequested) openFiaReview(activeSymbol); }}>
+          {active.fiaRequested ? 'Request FIA Review again' : 'Request FIA Review'}
+        </a>
+        <label className="aw-field">FIA reasoning<textarea maxLength={4000} value={fiaDraft} onChange={(event) => setFiaDraft(event.target.value)} placeholder="Paste the FYERS FIA response for this stock here." /></label>
         <div className="aw-buttons"><button type="button" className="aw-primary" onClick={() => void saveFia()}>Save FIA Review</button><button type="button" className="aw-secondary" disabled={!active.fiaSaved} onClick={() => setTab('final')}>Final Review →</button></div>
       </div>
     </section>}
@@ -358,7 +366,7 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
           <label className="aw-field">Action<select value={editForm.action} onChange={(event) => setEditForm({ ...editForm, action: event.target.value as TradeAction })}><option>BUY</option><option>SELL</option></select></label>
         </div>
         <label className="aw-field">Reasoning / user override notes<textarea value={editForm.reasoning} onChange={(event) => setEditForm({ ...editForm, reasoning: event.target.value })} /></label>
-        <p className="aw-modal-warning">{editError || 'Changing trade parameters clears the saved FIA and final reviews for this stock.'}</p>
+        {editError && <p className="aw-modal-warning" role="alert">{editError}</p>}
         <footer><button type="button" className="aw-secondary" onClick={() => setEditing(undefined)}>Cancel</button><button type="submit" className="aw-primary">Save changes</button></footer>
       </form>
     </div>}

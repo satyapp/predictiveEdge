@@ -80,7 +80,6 @@ export interface AutomationDataSource {
   listRuns(): Promise<AutomationRun[]>;
   /** Create or update a run (called whenever its review state changes). */
   saveRun(run: AutomationRun): Promise<void>;
-  requestFiaReview(request: { recommendation: TradeRecommendation; plan: TradePlan }): Promise<{ message: string }>;
   submitBacktest(request: { recommendation: TradeRecommendation; plan: TradePlan; settings: RiskSettings }): Promise<BacktestSubmission>;
 }
 
@@ -171,9 +170,6 @@ export function createLocalAutomationDataSource(userId: string, accessToken?: st
     async saveRun(run) {
       const runs = [run, ...read().filter((item) => item.id !== run.id)].slice(0, 100);
       try { localStorage.setItem(key, JSON.stringify(runs)); } catch { /* storage full or blocked: keep the run in page state only */ }
-    },
-    async requestFiaReview({ recommendation }) {
-      return { message: `FIA request for ${recommendation.symbol} staged locally. The FYERS FIA webhook is not connected.` };
     },
     async submitBacktest() {
       return { accepted: false, message: 'FYERS backtesting is not connected yet. No backtest was submitted.' };

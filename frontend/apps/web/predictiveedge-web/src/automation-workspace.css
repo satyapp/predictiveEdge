@@ -77,6 +77,7 @@
 .aw-primary,.aw-secondary{min-height:34px;padding:0 13px;border-radius:8px;font-size:12px;font-weight:850;white-space:nowrap}
 .aw-primary{border:0;color:#fff;background:linear-gradient(135deg,#6b42e5,#5b35df);box-shadow:0 6px 16px #5b35df2b}
 .aw-secondary{border:1px solid #cfcbe9;color:#3f2ca7;background:#fff}
+.aw-fia-link{display:inline-flex;align-items:center;text-decoration:none}
 .aw-primary:disabled,.aw-secondary:disabled{opacity:.42;cursor:not-allowed;box-shadow:none}
 .aw-empty td{height:74px;color:var(--muted);text-align:center}
 
