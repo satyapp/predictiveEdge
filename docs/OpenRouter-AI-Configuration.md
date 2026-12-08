@@ -57,14 +57,21 @@ indicate higher priority. A blank value restores the bundled strategy list. The 
 run use the configured IDs, and the saved request records the instructions used for that run.
 
 The existing `/ollama` Level-1 routes and `ollama` JSON field remain temporarily unchanged for frontend backward
-compatibility; the returned `model` identifies the model actually used. A Level-2 review is triggered with:
+compatibility; the returned `model` identifies the model actually used. Opening Automation loads saved Level 1
+recommendations. The **Run Level 2** button on a stock's row explicitly requests a review:
 
 ```text
 POST /api/chart-intelligence/v1/analysis-history/{runId}/advanced
+Content-Type: application/json
+
+{"manuallyRequested":true}
 ```
 
-The run is loaded through the authenticated user's history, preventing a user from reviewing another user's golden
-copy. Level 1 uses JSON object mode with the schema in the prompt for Claude Haiku 5.5. Other models start with
+When that stock has a saved FIA review, the button includes its text in the optional `fiaReasoning` field.
+Saving the FIA review does not send a model request. The run is loaded through the authenticated user's history,
+preventing a user from reviewing another user's golden copy.
+
+Level 1 uses JSON object mode with the schema in the prompt for Claude Haiku 5.5. Other models start with
 strict JSON Schema output, with a same-model JSON object retry if OpenRouter rejects the strict schema or
 cannot route its parameters. The backend validates all Level 1 responses against the full schema.
 `HTTP-Referer` and `X-Title` are sent only when their optional

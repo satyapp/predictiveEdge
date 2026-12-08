@@ -12,7 +12,12 @@ import java.util.UUID;
 public record StageOneAnalysisBundle(
         UUID analysisId,
         UUID userId,
-        StageOneGoldenCopy goldenCopy) {
+        StageOneGoldenCopy goldenCopy,
+        String fiaReasoning) {
+
+    public StageOneAnalysisBundle(UUID analysisId, UUID userId, StageOneGoldenCopy goldenCopy) {
+        this(analysisId, userId, goldenCopy, null);
+    }
 
     public StageOneAnalysisBundle {
         Objects.requireNonNull(analysisId, "Analysis id is required");

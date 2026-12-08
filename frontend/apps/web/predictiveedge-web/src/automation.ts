@@ -1,11 +1,5 @@
-/**
- * Automation workspace domain model and data access.
- *
- * The page talks only to the `AutomationDataSource` interface below. Today it is backed by a
- * browser-only implementation (localStorage). When the backend is ready, add an HTTP implementation
- * of the same interface (see `marketScreens.ts` for the request style) and return it from
- * `createAutomationDataSource`.
- */
+import { LevelTwoReview, runLevelTwoReview } from './analysisHistory';
+import { loadStockAnalysisViews, StockAnalysisView } from './stockAnalysisViews';
 
 export type TradeAction = 'BUY' | 'SELL';
 
@@ -15,24 +9,23 @@ export type AutomationCandidate = {
   levelOneRunId?: string;
   category: string;
   rank: number;
-  lastPrice?: number;
-  percentChange?: number;
-  reasoning?: string;
-  score?: number;
+  searchId?: string;
+  levelOne?: StockAnalysisView;
 };
 
-/** A Level 2 AI trade recommendation. */
+/** Trade setup handed off from the saved Level 1 recommendation. */
 export type TradeRecommendation = {
   symbol: string;
   tradingDate: string;
   category: string;
   rank: number;
-  confidence: number;
-  action: TradeAction;
-  entry: number;
-  stopLoss: number;
-  target1: number;
-  target2: number;
+  levelOneRunId?: string;
+  confidence: number | null;
+  action: StockAnalysisView['action'];
+  entry: number | null;
+  stopLoss: number | null;
+  target1: number | null;
+  target2: number | null;
   reasoning: string;
 };
 
@@ -53,6 +46,8 @@ export type BacktestSubmission = { accepted: boolean; message: string };
 /** Review state of one stock inside an automation run. */
 export type AutomationRunItem = {
   recommendation: TradeRecommendation;
+  levelTwo?: LevelTwoReview;
+  levelTwoFiaReasoning?: string;
   selected: boolean;
   quantityOverride: number | null;
   fiaRequested: boolean;
@@ -78,8 +73,9 @@ export interface AutomationDataSource {
   /** Human readable label shown on the page so nobody mistakes local data for live data. */
   readonly label: string;
   readonly live: boolean;
-  /** Level 2 AI recommendations for the stocks sent from Stock Search. */
+  /** Loads existing Level 1 recommendations without starting an AI review. */
   loadRecommendations(request: { tradingDate: string; candidates: AutomationCandidate[] }): Promise<TradeRecommendation[]>;
+  reviewLevelTwo(request: { levelOneRunId: string; fiaReasoning?: string }): Promise<LevelTwoReview>;
   /** Past automation runs, newest first. */
   listRuns(): Promise<AutomationRun[]>;
   /** Create or update a run (called whenever its review state changes). */
@@ -92,41 +88,38 @@ export function newRunItem(recommendation: TradeRecommendation): AutomationRunIt
   return { recommendation, selected: true, quantityOverride: null, fiaRequested: false, fiaReasoning: '', fiaSaved: false, finalReasoning: '', finalSaved: false };
 }
 
-export function isValidTradeSequence(trade: Pick<TradeRecommendation, 'action' | 'entry' | 'stopLoss' | 'target1' | 'target2'>): boolean {
+type TradeLevels = Pick<TradeRecommendation, 'action' | 'entry' | 'stopLoss' | 'target1' | 'target2'>;
+type ValidTrade = { action: TradeAction; entry: number; stopLoss: number; target1: number; target2: number };
+
+export const automationRowId = (trade: TradeRecommendation) => trade.levelOneRunId ?? trade.symbol;
+
+export function isValidTradeSequence(trade: TradeLevels): trade is ValidTrade {
   const { action, entry, stopLoss, target1, target2 } = trade;
-  if (![entry, stopLoss, target1, target2].every(Number.isFinite) || entry <= 0 || entry === stopLoss) return false;
-  return action === 'BUY'
-    ? stopLoss < entry && entry < target1 && target1 <= target2
-    : stopLoss > entry && entry > target1 && target1 >= target2;
+  if (entry === null || stopLoss === null || target1 === null || target2 === null
+      || ![entry, stopLoss, target1, target2].every(Number.isFinite) || entry <= 0) return false;
+  if (action === 'BUY') return stopLoss < entry && entry < target1 && target1 <= target2;
+  return action === 'SELL' && stopLoss > entry && entry > target1 && target1 >= target2;
 }
 
-/**
- * Per-trade position sizing: floor(min(risk budget / stop distance, capital / entry price)).
- * This is a per-trade calculation, not a portfolio allocator.
- */
-export function suggestedQuantity(trade: Pick<TradeRecommendation, 'action' | 'entry' | 'stopLoss' | 'target1' | 'target2'>, settings: RiskSettings): number {
+/** Per-trade size constrained by both capital and risk budget. */
+export function suggestedQuantity(trade: TradeLevels, settings: RiskSettings): number {
   if (!isValidTradeSequence(trade)) return 0;
   const capital = Math.max(0, settings.capital || 0);
-  const riskPercent = Math.max(0, settings.riskPercent || 0);
   const stopDistance = Math.abs(trade.entry - trade.stopLoss);
-  return Math.max(0, Math.min(Math.floor(capital * riskPercent / 100 / stopDistance), Math.floor(capital / trade.entry)));
+  return Math.max(0, Math.min(Math.floor(riskBudget(settings) / stopDistance), Math.floor(capital / trade.entry)));
 }
 
 export function tradePlan(trade: TradeRecommendation, settings: RiskSettings, quantityOverride: number | null = null): TradePlan {
-  const valid = isValidTradeSequence(trade);
+  if (!isValidTradeSequence(trade)) return {
+    valid: false, suggestedQuantity: 0, quantity: 0, plannedLoss: 0, expectedProfit: 0,
+    capitalRequired: 0, rewardToRisk: undefined,
+  };
   const suggested = suggestedQuantity(trade, settings);
   const quantity = quantityOverride ?? suggested;
   const stopDistance = Math.abs(trade.entry - trade.stopLoss);
   const reward = Math.abs(trade.target1 - trade.entry);
-  return {
-    valid,
-    suggestedQuantity: suggested,
-    quantity,
-    plannedLoss: quantity * stopDistance,
-    expectedProfit: quantity * reward,
-    capitalRequired: quantity * trade.entry,
-    rewardToRisk: valid ? reward / stopDistance : undefined,
-  };
+  return { valid: true, suggestedQuantity: suggested, quantity, plannedLoss: quantity * stopDistance,
+    expectedProfit: quantity * reward, capitalRequired: quantity * trade.entry, rewardToRisk: reward / stopDistance };
 }
 
 export function riskBudget(settings: RiskSettings): number {
@@ -137,52 +130,40 @@ export function validRiskSettings(settings: RiskSettings): boolean {
   return settings.capital > 0 && settings.riskPercent > 0 && settings.riskPercent <= 100;
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Local data source                                                                           */
-/* ------------------------------------------------------------------------------------------ */
-
-const tick = (value: number) => Math.round(value * 20) / 20; // NSE equity tick size is ₹0.05
-
-/** Deterministic illustrative levels for a candidate so the same stock always shows the same demo plan. */
-function demoRecommendation(candidate: AutomationCandidate, tradingDate: string): TradeRecommendation {
-  const hash = [...candidate.symbol].reduce((total, character) => total + character.charCodeAt(0), 0);
-  const action: TradeAction = ((candidate.percentChange ?? 0) < 0 ? 'SELL' : 'BUY');
-  const entry = candidate.lastPrice && candidate.lastPrice > 0 ? tick(candidate.lastPrice) : 500 + hash % 1500;
-  const direction = action === 'BUY' ? 1 : -1;
-  const stopDistance = Math.max(0.05, tick(entry * (0.005 + (hash % 4) / 1000)));
-  const reasoning = candidate.reasoning && candidate.reasoning !== 'Awaiting AI analysis.'
-    ? candidate.reasoning
-    : `${candidate.category} candidate from today's intraday list. Illustrative ${action === 'BUY' ? 'long' : 'short'} setup: confirm volume and broader market direction before entry.`;
+function levelOneRecommendation(candidate: AutomationCandidate, tradingDate: string, view?: StockAnalysisView): TradeRecommendation {
   return {
-    symbol: candidate.symbol,
-    tradingDate,
-    category: candidate.category || 'Intraday List',
-    rank: candidate.rank,
-    confidence: candidate.score && candidate.score > 0 ? Math.min(99, Math.round(candidate.score)) : 70 + hash % 20,
-    action,
-    entry,
-    stopLoss: tick(entry - direction * stopDistance),
-    target1: tick(entry + direction * stopDistance * 1.5),
-    target2: tick(entry + direction * stopDistance * 2.5),
-    reasoning,
+    symbol: candidate.symbol, category: candidate.category, rank: candidate.rank, tradingDate,
+    levelOneRunId: candidate.levelOneRunId, confidence: null, action: view?.action ?? 'UNAVAILABLE',
+    entry: view?.entryPrice ?? null, stopLoss: view?.stopLoss ?? null,
+    target1: view?.target1 ?? null, target2: view?.target2 ?? null,
+    reasoning: view?.summary ?? 'Saved Level 1 recommendation is unavailable.',
   };
 }
 
-/**
- * Browser-only data source used until the backend exists. Recommendations are illustrative levels
- * derived from the stocks sent from Stock Search; runs are kept in this browser's localStorage per user.
- */
-export function createLocalAutomationDataSource(userId: string): AutomationDataSource {
+export function createLocalAutomationDataSource(userId: string, accessToken?: string): AutomationDataSource {
   const key = `predictiveedge.automation.runs.${userId}`;
   const read = (): AutomationRun[] => {
     try { const value = localStorage.getItem(key); return value ? JSON.parse(value) as AutomationRun[] : []; }
     catch { return []; }
   };
   return {
-    label: 'Saved in this browser · no backend or broker connected',
+    label: 'Automation runs are saved in this browser. Level 2 runs on request.',
     live: false,
     async loadRecommendations({ tradingDate, candidates }) {
-      return candidates.map((candidate) => demoRecommendation(candidate, tradingDate));
+      return Promise.all(candidates.map(async candidate => {
+        let view = candidate.levelOne;
+        if (accessToken && candidate.searchId) {
+          // GET reads the exact stored recommendation. It does not generate a view or call a model.
+          const saved = await loadStockAnalysisViews(accessToken, candidate.searchId, candidate.symbol)
+            .catch(() => []);
+          view = saved.find(item => item.horizon === 'INTRADAY') ?? view;
+        }
+        return levelOneRecommendation(candidate, tradingDate, view);
+      }));
+    },
+    async reviewLevelTwo({ levelOneRunId, fiaReasoning }) {
+      if (!accessToken) throw new Error('Sign in to request Level 2 analysis.');
+      return runLevelTwoReview(accessToken, levelOneRunId, fiaReasoning);
     },
     async listRuns() {
       return read().sort((left, right) => right.createdAt.localeCompare(left.createdAt));
@@ -201,6 +182,6 @@ export function createLocalAutomationDataSource(userId: string): AutomationDataS
 }
 
 /** Single swap point for the backend implementation. */
-export function createAutomationDataSource(userId: string): AutomationDataSource {
-  return createLocalAutomationDataSource(userId);
+export function createAutomationDataSource(userId: string, accessToken: string): AutomationDataSource {
+  return createLocalAutomationDataSource(userId, accessToken);
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createLocalAutomationDataSource, isValidTradeSequence, suggestedQuantity, tradePlan, TradeRecommendation } from './automation';
 
 const buy: TradeRecommendation = { symbol: 'ICICIBANK', tradingDate: '2026-11-23', category: 'VWAP Breakout', rank: 1, confidence: 86, action: 'BUY', entry: 1616, stopLoss: 1607, target1: 1630, target2: 1640, reasoning: '' };
@@ -28,12 +28,40 @@ describe('automation trade plan', () => {
     expect(plan.rewardToRisk).toBeCloseTo(1.5);
   });
 
-  it('builds valid demo recommendations from intraday list candidates', async () => {
-    const result = await createLocalAutomationDataSource('test-user').loadRecommendations({ tradingDate: '2026-11-23', candidates: [
-      { symbol: 'TCS', category: 'Top Gainers', rank: 1, lastPrice: 3412.35, percentChange: 1.2 },
-      { symbol: 'SBIN', category: 'Top Losers', rank: 2, lastPrice: 801.1, percentChange: -0.8 },
-    ] });
-    expect(result.map((item) => item.action)).toEqual(['BUY', 'SELL']);
-    expect(result.every(isValidTradeSequence)).toBe(true);
+  it('loads saved Level 1 recommendations without calling Level 2', async () => {
+    const calls = vi.fn(async () => Response.json([{
+      horizon: 'INTRADAY', status: 'COMPLETE', action: 'SELL', summary: 'Saved Level 1 setup.',
+      entryPrice: 801, stopLoss: 807, target1: 790, target2: 780,
+    }]));
+    vi.stubGlobal('fetch', calls);
+    try {
+      const result = await createLocalAutomationDataSource('test-user', 'token').loadRecommendations({
+        tradingDate: '2026-11-23', candidates: [
+          { symbol: 'SBIN', category: 'Top Losers', rank: 1, searchId: 'search', levelOneRunId: 'run' },
+          { symbol: 'TCS', category: 'Top Gainers', rank: 2 },
+        ],
+      });
+      expect(calls).toHaveBeenCalledExactlyOnceWith(
+        '/api/chart-intelligence/v1/stock-analysis-views/search/SBIN', expect.objectContaining({ method: 'GET' }));
+      expect(result[0]).toMatchObject({ action: 'SELL', entry: 801, stopLoss: 807, target1: 790,
+        target2: 780, reasoning: 'Saved Level 1 setup.', levelOneRunId: 'run' });
+      expect(result[1]).toMatchObject({ action: 'UNAVAILABLE', entry: null, stopLoss: null, target1: null });
+      expect(suggestedQuantity(result[1], { capital: 100000, riskPercent: 1 })).toBe(0);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('sends only the explicitly requested Level 2 review and optional saved FIA input', async () => {
+    const calls = vi.fn(async () => Response.json({ recommendation: 'WAIT' }));
+    vi.stubGlobal('fetch', calls);
+    try {
+      const source = createLocalAutomationDataSource('test-user', 'token');
+      await source.reviewLevelTwo({ levelOneRunId: 'first' });
+      await source.reviewLevelTwo({ levelOneRunId: 'second', fiaReasoning: 'FIA noted weak volume.' });
+      expect(calls).toHaveBeenNthCalledWith(1, '/api/chart-intelligence/v1/analysis-history/first/advanced',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ manuallyRequested: true }) }));
+      expect(calls).toHaveBeenNthCalledWith(2, '/api/chart-intelligence/v1/analysis-history/second/advanced',
+        expect.objectContaining({ method: 'POST',
+          body: JSON.stringify({ manuallyRequested: true, fiaReasoning: 'FIA noted weak volume.' }) }));
+    } finally { vi.unstubAllGlobals(); }
   });
 });

@@ -1,6 +1,7 @@
 package org.predictiveedge.chart.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -49,10 +50,15 @@ class AdvancedAnalysisControllerTest {
             assertThat(bundle.analysisId()).isEqualTo(sourceRunId);
             assertThat(bundle.userId()).isEqualTo(userId);
             assertThat(bundle.goldenCopy()).isEqualTo(goldenCopy);
+            assertThat(bundle.fiaReasoning()).isEqualTo("Volume was below average.");
             return review;
         }, json);
 
-        assertThat(controller.analyze(identity, sourceRunId)).isEqualTo(review);
+        assertThatThrownBy(() -> controller.analyze(identity, sourceRunId,
+                new AdvancedAnalysisController.ReviewRequest(false, "Saved FIA")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(controller.analyze(identity, sourceRunId,
+                new AdvancedAnalysisController.ReviewRequest(true, "  Volume was below average.  "))).isEqualTo(review);
 
         var capture = ArgumentCaptor.forClass(AnalysisRunHistoryStore.StoredAnalysisRun.class);
         verify(store).append(capture.capture());
@@ -65,5 +71,6 @@ class AdvancedAnalysisControllerTest {
         assertThat(savedPayload.path("levelOneRunId").asText()).isEqualTo(sourceRunId.toString());
         assertThat(savedPayload.path("symbols").get(0).asText()).isEqualTo("INFY");
         assertThat(savedPayload.path("review").path("recommendation").asText()).isEqualTo("WAIT");
+        assertThat(savedPayload.path("fiaReasoning").asText()).isEqualTo("Volume was below average.");
     }
 }

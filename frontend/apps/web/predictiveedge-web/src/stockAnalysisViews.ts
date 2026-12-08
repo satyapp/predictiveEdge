@@ -56,7 +56,7 @@ export function suggestedAnalysisHorizon(accessToken: string) {
   return request<AnalysisHorizon>(accessToken, '/suggested-horizon');
 }
 
-export function loadStockAnalysisViews(accessToken: string, searchId: string, symbol: string, signal: AbortSignal) {
+export function loadStockAnalysisViews(accessToken: string, searchId: string, symbol: string, signal?: AbortSignal) {
   return request<StockAnalysisView[]>(accessToken, `/${searchId}/${encodeURIComponent(symbol)}`, 'GET', signal);
 }
 

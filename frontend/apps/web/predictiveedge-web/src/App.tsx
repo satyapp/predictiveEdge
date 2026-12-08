@@ -6,7 +6,6 @@ import { IntradayOpportunityEngine } from './IntradayOpportunityEngine';
 import { StockSearchPage } from './StockSearchPage';
 import { AutomationWorkspace } from './AutomationWorkspace';
 import { AnalysisHistoryPage } from './AnalysisHistoryPage';
-import { LevelTwoAutomation } from './LevelTwoAutomation';
 import { AutomationCandidate } from './automation';
 import './broker.css';
 import './preopen-diagnostics.css';
@@ -208,12 +207,10 @@ function BrokerWorkspace({ session, onSignedOut }: { session: AuthSession; onSig
   return <main className={`workspace workspace-shell ${stockPage ? 'stock-search-workspace' : ''} ${workspacePage === 'AUTOMATION' || workspacePage === 'HISTORY' ? 'automation-workspace' : ''}`}><WorkspaceSidebar page={workspacePage} onChange={openWorkspacePage} /><div className="workspace-stage"><header><div><small>TRADING WORKSPACE</small><b>{pageTitle}</b></div><span className="workspace-user">{session.user.displayName.slice(0, 2).toUpperCase()}</span><button className="secondary" onClick={signOut} disabled={busy}>Sign out</button></header><section className="workspace-content">
     {!focusedPage && <div className="workspace-heading"><p className="eyebrow">TRADING WORKSPACE</p><h1>Welcome, {session.user.displayName}</h1><p>Connect market data, validate strategies in simulation, and keep live execution locked.</p></div>}
     <div hidden={!stockPage}><StockSearchPage session={session} showListOnly={workspacePage === 'LIST'} onAutomate={(candidates) => { setAutomationCandidates(candidates); setAutomationVisit((visit) => visit + 1); setWorkspacePage('AUTOMATION'); }} /></div>
-    {automationCandidates && <div hidden={workspacePage !== 'AUTOMATION'}>
-      <LevelTwoAutomation key={automationVisit} accessToken={session.accessToken} candidates={automationCandidates}
-        onOpenStockSearch={() => openWorkspacePage('SEARCH')} onOpenHistory={() => openWorkspacePage('HISTORY')} />
+    {(workspacePage === 'AUTOMATION' || automationCandidates) && <div hidden={workspacePage !== 'AUTOMATION'}>
+      <AutomationWorkspace key={automationVisit} userId={session.user.id} accessToken={session.accessToken}
+        candidates={automationCandidates} onOpenStockSearch={() => openWorkspacePage('SEARCH')} />
     </div>}
-    {workspacePage === 'AUTOMATION' && !automationCandidates &&
-      <AutomationWorkspace userId={session.user.id} onOpenStockSearch={() => openWorkspacePage('SEARCH')} />}
     {workspacePage === 'HISTORY' && <AnalysisHistoryPage accessToken={session.accessToken} />}
     {workspacePage === 'MANUAL' && <MarketIntelligenceDashboard session={session} broker={broker} />}
     {workspacePage === 'INTRADAY' && <IntradayOpportunityEngine session={session} broker={broker}

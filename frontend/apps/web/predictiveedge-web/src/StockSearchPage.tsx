@@ -226,6 +226,7 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
     if (marketDate() !== today || !automationStocks.length) return;
     onAutomate(automationStocks.map((stock, index) => ({
       symbol: stock.symbol, category: stock.category, rank: index + 1, levelOneRunId: stock.levelOneRunId,
+      searchId: stock.searchId, levelOne: stock.analysis,
     })));
   };
   return <section className={`stock-search-page${showListOnly ? ' ss-list-only' : ''}`}>

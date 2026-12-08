@@ -30,7 +30,7 @@ export type LevelTwoReview = {
   risks: string[];
 };
 
-type SavedLevelTwoReview = { levelOneRunId: string; symbols: string[]; review: LevelTwoReview };
+type SavedLevelTwoReview = { levelOneRunId: string; symbols: string[]; review: LevelTwoReview; fiaReasoning?: string };
 
 async function failure(response: Response) {
   const payload = await response.json().catch(() => ({})) as { message?: string };
@@ -48,10 +48,11 @@ export async function loadAnalysisHistory(accessToken: string, offset = 0, date 
   return response.json() as Promise<AnalysisHistorySummary[]>;
 }
 
-export async function runLevelTwoReview(accessToken: string, runId: string) {
+export async function runLevelTwoReview(accessToken: string, runId: string, fiaReasoning?: string) {
   const response = await authenticatedFetch(`/api/chart-intelligence/v1/analysis-history/${encodeURIComponent(runId)}/advanced`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ manuallyRequested: true, fiaReasoning }),
   });
   if (response.status === 404) throw new Error('Level 2 review is unavailable. Check the server’s Level 2 provider configuration and the saved Level 1 run.');
   if (!response.ok) throw await failure(response);
