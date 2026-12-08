@@ -118,7 +118,7 @@ class LevelOneCommandTest {
     }
 
     @Test
-    void marksUndatedTrendlyneTechnicalsWithRequestTimeAndStaleContextNote() throws Exception {
+    void setsUndatedTrendlyneTechnicalObservedAtToFetchTime() throws Exception {
         var input = evidence();
         var technical = (ObjectNode) input.at("/stocks/0/evidence_by_domain/TECHNICAL_ANALYSIS/0");
         ((ObjectNode) technical.path("payload")).remove("observedAt");
@@ -127,16 +127,15 @@ class LevelOneCommandTest {
         String item = "/stockCandidates/0/evidence/technicalAnalysis/0/";
 
         command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
-        assertThat(transport.request.at(item + "observedAt").isNull()).isTrue();
-        assertThat(transport.request.at(item + "undatedContext/requestedAt").asText())
+        assertThat(transport.request.at(item + "observedAt").asText())
                 .isEqualTo(cutoff.plusSeconds(900).toString());
-        assertThat(transport.request.at(item + "undatedContext/note").asText())
-                .isEqualTo("Trendlyne technicals are undated and treated as stale context only.");
+        assertThat(transport.request.at(item + "retrievedAt").asText())
+                .isEqualTo(cutoff.plusSeconds(900).toString());
+        assertThat(transport.request.at(item + "undatedContext").isMissingNode()).isTrue();
 
         ((ObjectNode) technical.path("payload")).put("observedAt", cutoff.plusSeconds(300).toString());
         command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
         assertThat(transport.request.at(item + "observedAt").asText()).isEqualTo(cutoff.plusSeconds(300).toString());
-        assertThat(transport.request.at(item + "undatedContext").isMissingNode()).isTrue();
     }
 
     @Test
@@ -155,7 +154,8 @@ class LevelOneCommandTest {
         command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
         assertThat(transport.request.at("/analysisConfiguration/liveEvidenceToleranceSeconds").isMissingNode()).isTrue();
         assertThat(transport.request.at("/analysisConfiguration/openingRangeMinutes").asInt()).isEqualTo(15);
-        assertThat(transport.request.at(candidate + "technicalAnalysis/0/observedAt").isNull()).isTrue();
+        assertThat(transport.request.at(candidate + "technicalAnalysis/0/observedAt").asText())
+                .isEqualTo(cutoff.plusSeconds(900).toString());
         assertThat(transport.request.at(candidate + "preOpen/0").isObject()).isTrue();
 
         command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false, transport, "test-model", 4096, 65536);

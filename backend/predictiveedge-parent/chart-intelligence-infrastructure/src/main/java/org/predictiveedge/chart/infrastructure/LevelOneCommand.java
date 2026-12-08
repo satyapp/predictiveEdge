@@ -38,8 +38,6 @@ final class LevelOneCommand {
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
     private static final LocalTime SESSION_OPEN = LocalTime.of(9, 15);
     private static final LocalTime SESSION_CLOSE = LocalTime.of(15, 30);
-    private static final String UNDATED_TRENDLYNE_TECHNICAL_NOTE =
-            "Trendlyne technicals are undated and treated as stale context only.";
     private static final int MAX_BATCH_SIZE = 5;
     private static final int REQUEST_OVERHEAD = 256;
     private static final int OUTPUT_BATCH_OVERHEAD = 512;
@@ -335,10 +333,12 @@ final class LevelOneCommand {
                 if (!eligibleEvidence(domain, observedAt, retrievedAt, cutoff, analysisDate, realTime,
                         depthRequestTime, storedPreOpen))
                     continue;
+                // Undated Trendlyne technicals are eligible under the undated rules above, but carry the fetch
+                // time as observedAt so the model sees a dated anchor. The prompt marks them as stale context.
+                Instant envelopeObservedAt = observedAt == null && domain == EvidenceDomain.TECHNICAL_ANALYSIS
+                        && "TRENDLYNE".equals(provider) ? retrievedAt : observedAt;
                 var envelope = evidence(provider, key, symbol,
-                        observedAt, retrievedAt, payload, row.path("detail").asText());
-                if (observedAt == null && domain == EvidenceDomain.TECHNICAL_ANALYSIS && "TRENDLYNE".equals(provider))
-                    envelope.set("undatedContext", undatedContext(retrievedAt));
+                        envelopeObservedAt, retrievedAt, payload, row.path("detail").asText());
                 bucket.add(envelope.put("evidenceId", "E" + nextId[0]++));
             }
             if (!bucket.isEmpty()) evidence.set(key, bucket);
@@ -398,12 +398,6 @@ final class LevelOneCommand {
         redact(copy);
         evidence.set("payload", copy);
         return evidence;
-    }
-
-    /** Undated provider evidence carries its request time and an explicit staleness note for the model. */
-    private ObjectNode undatedContext(Instant requestedAt) {
-        return json.createObjectNode().put("requestedAt", requestedAt.toString())
-                .put("note", UNDATED_TRENDLYNE_TECHNICAL_NOTE);
     }
 
     static void redact(JsonNode value) {
