@@ -82,13 +82,25 @@ public final class AnalysisRunRecorder {
     Optional<FiaReviewEvidence> latestLevelOneFia(
             UUID userId, LocalDate date, String category, String symbol) {
         return store.findLatestLevelOneFia(userId, date, category, symbol).map(run -> {
-            try {
-                var review = json.readValue(run.resultJson(), FiaReviewEvidence.Review.class);
-                return new FiaReviewEvidence(review, run.createdAt());
-            } catch (JsonProcessingException failure) {
-                throw new IllegalStateException("Stored FIA review is invalid", failure);
-            }
+            JsonNode result = readResult(run.resultJson());
+            String response = result.path("fiaResponse").isTextual()
+                    ? result.path("fiaResponse").asText() : legacyFiaResponse(result.path("sections"));
+            return new FiaReviewEvidence(new FiaReviewEvidence.Review("STOCK_RESEARCH", symbol, date.toString(),
+                    response), run.createdAt());
         });
+    }
+
+    private static String legacyFiaResponse(JsonNode sections) {
+        // Older reviews stored parsed sections. Keep them usable without rewriting the original history entry.
+        return sections.propertyStream().map(section -> {
+            JsonNode value = section.getValue();
+            var lines = new java.util.ArrayList<String>();
+            lines.add(section.getKey());
+            if (!value.path("text").asText().isBlank()) lines.add(value.path("text").asText());
+            value.path("sourceSections").forEach(source -> lines.add("Source section: " + source.asText()));
+            value.path("limitations").forEach(limitation -> lines.add("Limitation: " + limitation.asText()));
+            return String.join("\n", lines);
+        }).collect(java.util.stream.Collectors.joining("\n\n"));
     }
 
     private JsonNode readResult(String resultJson) {

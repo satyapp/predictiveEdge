@@ -241,13 +241,13 @@
                   "$ref": "#/$defs/evidence"
                 }
               },
-              "fiaReview": {
+              "fiaResponse": {
                 "type": "array",
                 "maxItems": 1,
                 "items": {
                   "allOf": [
                     {"$ref": "#/$defs/evidence"},
-                    {"properties": {"evidenceType": {"const": "fiaReview"}, "payload": {"$ref": "#/$defs/fiaStockResearch"}}}
+                    {"properties": {"evidenceType": {"const": "fiaResponse"}, "payload": {"$ref": "#/$defs/fiaStockResearch"}}}
                   ]
                 }
               }
@@ -273,34 +273,9 @@
         "reviewType": {"const": "STOCK_RESEARCH"},
         "symbol": {"type": "string"},
         "analysisDate": {"type": "string", "format": "date"},
-        "sections": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "Scorecard": {"$ref": "#/$defs/fiaSection"},
-            "Snapshot": {"$ref": "#/$defs/fiaSection"},
-            "Technicals": {"$ref": "#/$defs/fiaSection"},
-            "Financials": {"$ref": "#/$defs/fiaSection"},
-            "Valuation": {"$ref": "#/$defs/fiaSection"},
-            "Strengths & Weaknesses": {"$ref": "#/$defs/fiaSection"},
-            "News & Catalysts": {"$ref": "#/$defs/fiaSection"},
-            "Key Divergence": {"$ref": "#/$defs/fiaSection"},
-            "Bottom Line": {"$ref": "#/$defs/fiaSection"}
-          },
-          "required": ["Scorecard","Snapshot","Technicals","Financials","Valuation","Strengths & Weaknesses","News & Catalysts","Key Divergence","Bottom Line"]
-        }
+        "fiaResponse": {"type": "string", "minLength": 1, "maxLength": 24000}
       },
-      "required": ["reviewType", "symbol", "analysisDate", "sections"]
-    },
-    "fiaSection": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "text": {"type": "string"},
-        "sourceSections": {"type": "array", "items": {"type": "string"}},
-        "limitations": {"type": "array", "items": {"type": "string"}}
-      },
-      "required": ["text", "sourceSections", "limitations"]
+      "required": ["reviewType", "symbol", "analysisDate", "fiaResponse"]
     },
     "evidence": {
       "type": "object",
@@ -314,7 +289,7 @@
         },
         "evidenceType": {
           "type": "string",
-          "enum": ["fundamentalAnalysis", "historicalAndPredictive", "marketData", "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen", "fiaReview"]
+          "enum": ["fundamentalAnalysis", "historicalAndPredictive", "marketData", "marketDepth", "newsAndSentiment", "technicalAnalysis", "preOpen", "fiaResponse"]
         },
         "scope": {
           "type": "string",

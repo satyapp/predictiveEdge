@@ -5,26 +5,24 @@ type Selection = { symbol: string; category: string; date: string };
 const sections = ['Scorecard', 'Snapshot', 'Technicals', 'Financials', 'Valuation', 'Strengths & Weaknesses',
   'News & Catalysts', 'Key Divergence', 'Bottom Line'];
 
-export type LevelOneFiaReview = {
+type LevelOneFiaMetadata = {
   reviewType: 'STOCK_RESEARCH';
   symbol: string;
   analysisDate: string;
+};
+export type LevelOneFiaReview = LevelOneFiaMetadata & { fiaResponse: string };
+export type LegacyLevelOneFiaReview = LevelOneFiaMetadata & {
   sections: Record<string, { text: string; sourceSections: string[]; limitations: string[] }>;
 };
 
 export function levelOneFiaPrompt({ symbol, date }: Selection) {
-  const shape = {
-    reviewType: 'STOCK_RESEARCH', symbol: `NSE:${symbol}-EQ`, analysisDate: date,
-    sections: Object.fromEntries(sections.map(name => [name, { text: '', sourceSections: [], limitations: [] }])),
-  };
   return [
     `Provide stock research for NSE:${symbol}-EQ for ${date} (India time).`,
     'Use only available data for this stock. Give the as-of date and timeframe for every figure and India time for intraday timestamps when available. Do not guess or substitute another timeframe.',
     'Snapshot: Last traded price and timestamp, plus 1-day and 1-week price change, period high and period low.',
     'Technicals: Use the 5-minute timeframe where available. Give the bullish and bearish counts separately for oscillators and moving averages, and RSI, MACD, EMA and SMA with the displayed periods. Give Classic pivot P and R1–R5 / S1–S5, stating the pivot period when known. Mark incomplete readings.',
-    'For the other sections, summarize available facts, including reporting periods and dated catalysts. Record FIA source headings in sourceSections and missing or uncertain information in limitations. Keep each section concise.',
-    'Return only valid JSON with the exact keys and section order below. Do not add sections. If a section is unavailable, leave text empty and explain why in limitations.',
-    JSON.stringify(shape, null, 2),
+    'For the other sections, summarize available facts, including reporting periods and dated catalysts. State any missing or uncertain information. Keep each section concise.',
+    `Answer in plain text using these headings in order: ${sections.join(', ')}.`,
   ].join('\n\n');
 }
 
@@ -57,7 +55,7 @@ export function LevelOneFiaReviewCard({ accessToken, selection, onClose, onSavin
     void authenticatedFetch(`${root}?${query}`, {
       signal: controller.signal, headers: { Authorization: `Bearer ${accessToken}` },
     }).then(readReview)
-      .then(review => { if (review && !controller.signal.aborted) setResponse(JSON.stringify(review, null, 2)); })
+      .then(review => { if (review && !controller.signal.aborted) setResponse(review.fiaResponse); })
       .catch(failure => { if (!controller.signal.aborted) setError(failure.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
@@ -87,7 +85,7 @@ export function LevelOneFiaReviewCard({ accessToken, selection, onClose, onSavin
         method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...selection, response }),
       }));
-      if (saved) setResponse(JSON.stringify(saved, null, 2));
+      if (saved) setResponse(saved.fiaResponse);
       setNotice(`FIA review saved for ${symbol}. It will be included when you run Level 1.`);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'The FIA review could not be saved.');
@@ -109,7 +107,7 @@ export function LevelOneFiaReviewCard({ accessToken, selection, onClose, onSavin
         <a className="ss-view-button" href="https://fyers.in/web/fia" target="_blank" rel="noopener noreferrer">FIA Review ↗</a>
       </div>
       <label>FIA response<textarea rows={6} value={response} onChange={event => setResponse(event.target.value)}
-        disabled={loading || saving} maxLength={24000} placeholder="Paste the FYERS FIA JSON response here" /></label>
+        disabled={loading || saving} maxLength={24000} placeholder="Paste the FYERS FIA response text here" /></label>
       <button type="submit" className="ss-primary" disabled={loading || saving || !response.trim()}>
         {saving ? 'Saving…' : 'Save FIA Review'}
       </button>

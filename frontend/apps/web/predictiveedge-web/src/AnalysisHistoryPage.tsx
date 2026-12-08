@@ -74,6 +74,9 @@ export function AnalysisHistoryPage({ accessToken }: { accessToken: string }) {
           {detail.result.fiaReasoning && <p>FIA input: {detail.result.fiaReasoning}</p>}
           {detail.result.backtestResult && <p>Backtest result used: {detail.result.backtestResult}</p>}
           <button className="aw-secondary" onClick={() => { if ('review' in detail.result) setRunId(detail.result.levelOneRunId); }}>Open source Level 1 analysis</button>
+        </> : 'fiaResponse' in detail.result ? <>
+          <h3>Level 1 FIA Review · {detail.result.symbol}</h3>
+          <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{detail.result.fiaResponse}</p>
         </> : 'sections' in detail.result ? <>
           <h3>Level 1 FIA Review · {detail.result.symbol}</h3>
           {Object.entries(detail.result.sections).map(([name, section]) => <article key={name}>

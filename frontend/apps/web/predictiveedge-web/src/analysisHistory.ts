@@ -2,7 +2,7 @@ import { authenticatedFetch } from './auth';
 
 import { MarketScreenAnalysisResponse } from './marketScreens';
 import { PreOpenAnalysisResponse } from './preopen';
-import type { LevelOneFiaReview } from './LevelOneFiaReviewCard';
+import type { LegacyLevelOneFiaReview, LevelOneFiaReview } from './LevelOneFiaReviewCard';
 
 export type AnalysisHistorySummary = {
   runId: string;
@@ -18,7 +18,7 @@ export type AnalysisHistorySummary = {
 };
 
 export type AnalysisHistoryDetail = AnalysisHistorySummary & {
-  result: PreOpenAnalysisResponse | MarketScreenAnalysisResponse | SavedLevelTwoReview | LevelOneFiaReview;
+  result: PreOpenAnalysisResponse | MarketScreenAnalysisResponse | SavedLevelTwoReview | LevelOneFiaReview | LegacyLevelOneFiaReview;
 };
 
 export type LevelTwoReview = {

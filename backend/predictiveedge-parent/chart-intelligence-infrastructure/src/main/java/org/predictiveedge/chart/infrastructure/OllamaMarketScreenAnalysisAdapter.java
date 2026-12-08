@@ -143,7 +143,7 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
             throws com.fasterxml.jackson.core.JsonProcessingException {
         try {
             return command.analyze(result, evidence, expected, run != null, transport, model,
-                    outputTokens, contextTokens, diagnostics, fiaReview);
+                    outputTokens, contextTokens, diagnostics, fiaReview, clock.instant());
         } catch (IllegalStateException | com.fasterxml.jackson.core.JsonProcessingException failure) {
             if (!liveRun(result, run)) throw failure;
             if (!diagnostics.hasFailure()) diagnostics.fail(StockAnalysisViews.FailureStage.REQUEST,
