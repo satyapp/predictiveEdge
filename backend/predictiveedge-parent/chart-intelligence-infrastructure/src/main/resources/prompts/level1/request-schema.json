@@ -288,6 +288,21 @@
         "payload": {},
         "detail": {
           "type": "string"
+        },
+        "undatedContext": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Present only when observedAt is null for Trendlyne technicals. Treat such evidence as stale context only.",
+          "properties": {
+            "requestedAt": {
+              "type": "string",
+              "description": "Time the evidence was requested from the provider, used as a dated anchor for the undated observation."
+            },
+            "note": {
+              "type": "string"
+            }
+          },
+          "required": ["requestedAt", "note"]
         }
       },
       "required": ["evidenceId", "provider", "evidenceType", "scope", "symbol", "observedAt", "retrievedAt", "payload", "detail"]

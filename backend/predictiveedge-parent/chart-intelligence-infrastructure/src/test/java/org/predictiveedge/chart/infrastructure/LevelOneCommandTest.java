@@ -118,6 +118,28 @@ class LevelOneCommandTest {
     }
 
     @Test
+    void marksUndatedTrendlyneTechnicalsWithRequestTimeAndStaleContextNote() throws Exception {
+        var input = evidence();
+        var technical = (ObjectNode) input.at("/stocks/0/evidence_by_domain/TECHNICAL_ANALYSIS/0");
+        ((ObjectNode) technical.path("payload")).remove("observedAt");
+        technical.put("fetched_at", cutoff.plusSeconds(900).toString());
+        var transport = new FixtureTransport();
+        String item = "/stockCandidates/0/evidence/technicalAnalysis/0/";
+
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(item + "observedAt").isNull()).isTrue();
+        assertThat(transport.request.at(item + "undatedContext/requestedAt").asText())
+                .isEqualTo(cutoff.plusSeconds(900).toString());
+        assertThat(transport.request.at(item + "undatedContext/note").asText())
+                .isEqualTo("Trendlyne technicals are undated and treated as stale context only.");
+
+        ((ObjectNode) technical.path("payload")).put("observedAt", cutoff.plusSeconds(300).toString());
+        command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), true, transport, "test-model", 4096, 65536);
+        assertThat(transport.request.at(item + "observedAt").asText()).isEqualTo(cutoff.plusSeconds(300).toString());
+        assertThat(transport.request.at(item + "undatedContext").isMissingNode()).isTrue();
+    }
+
+    @Test
     void acceptsSlowSameDateLiveEvidenceAndPreservesStoredPreOpenContext() throws Exception {
         var input = evidence();
         var domains = (ObjectNode) input.at("/stocks/0/evidence_by_domain");
