@@ -198,7 +198,10 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
                         ? StockAnalysisViews.Status.COMPLETE : StockAnalysisViews.Status.PARTIAL;
         boolean actionable = action == StockAnalysisViews.Action.BUY || action == StockAnalysisViews.Action.SELL;
         String invalidation = trade.path("invalidationCondition").asText("");
-        String risk = invalidation.isBlank() ? candidate.risk() : candidate.risk() + " Invalidation: " + invalidation;
+        String risk = candidate.risk();
+        if (!invalidation.isBlank() && !invalidation.equals(risk)) {
+            risk += " Invalidation: " + invalidation;
+        }
         var detail = diagnostics.snapshot();
         if (stock.has("diagnosticFailure")) {
             var failure = json.treeToValue(stock.get("diagnosticFailure"), StockAnalysisViews.Failure.class);
