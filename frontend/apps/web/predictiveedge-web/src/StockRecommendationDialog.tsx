@@ -3,7 +3,8 @@ import { AnalysisHorizon, FreshStockViews, generateStockAnalysisView, horizonLab
 import './stock-recommendation.css';
 
 const horizons = Object.keys(horizonLabels) as AnalysisHorizon[];
-const actions = { BUY: 'Buy', SELL: 'Sell', WAIT: 'Wait', NO_TRADE: 'No trade', INSUFFICIENT_DATA: 'Insufficient data', UNAVAILABLE: 'AI analysis unavailable' };
+const actions = { BUY: 'Buy', SELL: 'Sell', CONDITIONAL_BUY: 'Conditional buy', CONDITIONAL_SELL: 'Conditional sell',
+  WAIT: 'Wait', NO_TRADE: 'No trade', INSUFFICIENT_DATA: 'Insufficient data', UNAVAILABLE: 'Recommendation unavailable' };
 const statuses = { COMPLETE: 'Complete', PARTIAL: 'Partial analysis', EVIDENCE_ONLY: 'Evidence only' };
 const responses = {
   NOT_REQUESTED: 'No request sent to AI', REQUEST_FAILED: 'Provider did not return a usable completion',
@@ -92,7 +93,10 @@ export function StockRecommendationDialog({ symbol, searchId, accessToken, initi
   };
 
   const view = views[horizon] ?? (fallback?.horizon === horizon ? fallback : undefined);
-  const levels = view ? [['Entry', view.entryPrice], ['Stop', view.stopLoss], ['Target 1', view.target1], ['Target 2', view.target2]] as const : [];
+  const conditional = view?.action === 'CONDITIONAL_BUY' || view?.action === 'CONDITIONAL_SELL';
+  const levels = view ? [[conditional ? 'Proposed entry' : 'Entry', view.entryPrice],
+    ['Entry range low', view.entryRange?.minimum], ['Entry range high', view.entryRange?.maximum],
+    ['Stop', view.stopLoss], ['Target 1', view.target1], ['Target 2', view.target2]] as const : [];
   return <dialog ref={dialog} className="ss-recommendation" aria-labelledby="ss-recommendation-title"
       onCancel={event => { event.preventDefault(); onClose(); }}>
     <header><div><h2 id="ss-recommendation-title">{symbol} · AI recommendation</h2>
@@ -139,10 +143,12 @@ export function StockRecommendationDialog({ symbol, searchId, accessToken, initi
         <div className="ss-view-status"><strong>{actions[view.action]}</strong><span>{statuses[view.status]}</span>
           {view.score != null && <span>Setup score {view.score}/100</span>}</div>
         <p style={{ whiteSpace: 'pre-line' }}>{view.summary}</p>
-        {view.screenerAction && <p><strong>Rule-based screener</strong> · {view.screenerAction.replaceAll('_',' ')}</p>}
+        {view.screenerAction && <p><strong>Rule-based screener</strong> · {view.screenerAction === 'WAIT'
+          ? 'Entry unconfirmed' : view.screenerAction === 'NO_TRADE'
+            ? 'Screen criteria not met' : view.screenerAction.replaceAll('_',' ')}</p>}
         {levels.some(([, value]) => value != null) && <dl className="ss-view-levels">{levels.map(([name, value]) =>
           value == null ? null : <div key={name}><dt>{name}</dt><dd>{price.format(value)}</dd></div>)}</dl>}
-        {view.confirmation && <section><h3>Confirmation</h3><p>{view.confirmation}</p></section>}
+        {view.confirmation && <section><h3>{conditional ? 'Conditional entry' : 'Entry condition'}</h3><p>{view.confirmation}</p></section>}
         {view.risk && <section><h3>Risk and invalidation</h3><p>{view.risk}</p></section>}
         {!!view.strategyAssessments?.length && <section><h3>Strategy assessments</h3><ul>
           {view.strategyAssessments.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
@@ -150,7 +156,9 @@ export function StockRecommendationDialog({ symbol, searchId, accessToken, initi
           <li key={index}>{item}</li>)}</ul></section>}
         {(view.status !== 'COMPLETE' || view.warnings.length > 0) && <section className="ss-view-warning">
           <h3>Cautions</h3>
-          <p>{view.action==='UNAVAILABLE' ? 'See Failure details for the cause.' : 'This view is advisory. Review the evidence before acting.'}</p>
+          <p>{view.diagnostics?.failure ? 'See Failure details for the cause.'
+            : view.action === 'UNAVAILABLE' ? 'The analysis explains why no recommendation is available.'
+            : 'This view is advisory. Review the evidence before acting.'}</p>
           {view.warnings.length > 0 && <ul>{view.warnings.map((item, index) => <li key={index}>{item}</li>)}</ul>}
         </section>}
       </>}

@@ -542,30 +542,27 @@ final class LevelOneCommand {
         trade.putNull("netRewardRiskRatio").putNull("quantity").putNull("rewardRiskRatioTarget1")
                 .putNull("rewardRiskRatioTarget2").putNull("riskPerShare").putNull("rewardPerShareTarget1")
                 .putNull("rewardPerShareTarget2");
-        if (!"BUY".equals(action) && !"SELL".equals(action)) {
+        boolean conditional = "CONDITIONAL_BUY".equals(action) || "CONDITIONAL_SELL".equals(action);
+        if (!conditional && !"BUY".equals(action) && !"SELL".equals(action)) {
             clearTradeLevels(trade);
             return;
         }
         if (!"REGULAR".equals(configuration.path("marketSession").asText())) {
-            reject(stock, trade, "WAIT", "Awaiting same-session confirmation during regular market hours.");
+            reject(stock, trade, "UNAVAILABLE", "An intraday entry requires an open regular session.");
             return;
         }
-        if (missingTradeLevels(trade)) {
-            reject(stock, trade, "NO_TRADE", "BUY or SELL is not issued: the entry price or complete entry range, "
-                    + "stop loss, or targets are missing.");
-            return;
-        }
-        boolean buy = "BUY".equals(action);
+        String primaryStrategy = trade.path("primaryStrategy").asText();
+        boolean buy = "BUY".equals(action) || "CONDITIONAL_BUY".equals(action);
         String direction = buy ? "LONG" : "SHORT";
+        int primaryIndex = strategyIds.indexOf(primaryStrategy);
         if (!direction.equals(trade.path("direction").asText())
-                || !trade.path("primaryStrategy").isTextual()
+                || primaryIndex < 0 || trade.path("entryTrigger").asText().isBlank()
                 || trade.path("invalidationCondition").asText().isBlank()) {
-            reject(stock, trade, "NO_TRADE", "Direction, primary strategy or invalidation is missing or inconsistent.");
+            reject(stock, trade, "UNAVAILABLE", "Direction, primary strategy, entry condition or invalidation is missing or inconsistent.");
             return;
         }
-        int primaryIndex = strategyIds.indexOf(trade.path("primaryStrategy").asText());
-        if (!trade.path("strategyMatches").path(primaryIndex).asBoolean()) {
-            reject(stock, trade, "NO_TRADE", "The selected primary strategy did not confirm the proposed setup.");
+        if (!conditional && !trade.path("strategyMatches").path(primaryIndex).asBoolean()) {
+            reject(stock, trade, "UNAVAILABLE", "The selected primary strategy did not confirm the proposed setup.");
             return;
         }
         if (evidence.path("marketData").isEmpty() || evidence.path("historicalAndPredictive").isEmpty()
@@ -579,17 +576,19 @@ final class LevelOneCommand {
         BigDecimal stop = price(trade.path("stopLoss"));
         BigDecimal target1 = price(trade.path("target1"));
         BigDecimal target2 = price(trade.path("target2"));
-        if (low == null && high == null) { low = entry; high = entry; }
-        if (low == null || high == null || stop == null || target1 == null || target2 == null
-                || low.compareTo(high) > 0 || (entry != null && (entry.compareTo(low) < 0 || entry.compareTo(high) > 0))
+        if (entry == null || low == null || high == null || stop == null || target1 == null || target2 == null) {
+            reject(stock, trade, "UNAVAILABLE", "The entry price, both entry range bounds, stop loss and both targets are required.");
+            return;
+        }
+        if (low.compareTo(high) > 0 || entry.compareTo(low) < 0 || entry.compareTo(high) > 0
                 || (buy ? stop.compareTo(low) >= 0 || target2.compareTo(target1) < 0
                         : stop.compareTo(high) <= 0 || target2.compareTo(target1) > 0)) {
-            reject(stock, trade, "NO_TRADE", "Invalid entry range, stop or targets.");
+            reject(stock, trade, "UNAVAILABLE", "Invalid entry range, stop or targets.");
             return;
         }
         if (trade.path("validity").path("explanation").asText().isBlank()
                 || trade.path("validity").path("invalidators").isEmpty()) {
-            reject(stock, trade, "NO_TRADE", "The validity explanation or its invalidators are missing.");
+            reject(stock, trade, "UNAVAILABLE", "The validity explanation or its invalidators are missing.");
             return;
         }
         BigDecimal worstEntry = buy ? high : low;
@@ -598,12 +597,12 @@ final class LevelOneCommand {
         BigDecimal reward2 = buy ? target2.subtract(worstEntry) : worstEntry.subtract(target2);
         BigDecimal ratio = reward1.divide(loss, MathContext.DECIMAL64);
         if (reward1.compareTo(loss.multiply(risk.path("minimumRewardRiskRatio").decimalValue())) < 0) {
-            reject(stock, trade, "NO_TRADE", "Gross reward-to-risk is below the configured minimum.");
+            reject(stock, trade, "UNAVAILABLE", "Gross reward-to-risk is below the configured minimum.");
             return;
         }
         trade.put("riskPerShare", loss).put("rewardPerShareTarget1", reward1).put("rewardPerShareTarget2", reward2)
                 .put("rewardRiskRatioTarget1", ratio).put("rewardRiskRatioTarget2", reward2.divide(loss, MathContext.DECIMAL64))
-                .put("status", "CONDITIONAL");
+                .put("status", conditional ? "PENDING_TRIGGER" : "CONDITIONAL");
         if (risk.path("includeTradingCosts").asBoolean()) {
             var costBps = risk.path("estimatedRoundTripCostBps");
             if (!costBps.isNumber()) {
@@ -615,19 +614,9 @@ final class LevelOneCommand {
             BigDecimal netRisk = loss.add(cost);
             trade.put("netRewardRiskRatio", netReward.divide(netRisk, MathContext.DECIMAL64));
             if (netReward.compareTo(netRisk.multiply(risk.path("minimumRewardRiskRatio").decimalValue())) < 0) {
-                trade.put("status", "NOT_QUALIFIED");
-                reject(stock, trade, "NO_TRADE", "Estimated costs put net reward-to-risk below the configured minimum.");
+                reject(stock, trade, "UNAVAILABLE", "Estimated costs put net reward-to-risk below the configured minimum.");
             }
         }
-    }
-
-    /** True when a BUY or SELL lacks an entry price or complete entry range, a stop loss, or a target. */
-    private static boolean missingTradeLevels(JsonNode trade) {
-        boolean entry = price(trade.path("entryPrice")) != null
-                || (price(trade.path("entryRange").path("minimum")) != null
-                        && price(trade.path("entryRange").path("maximum")) != null);
-        return !entry || price(trade.path("stopLoss")) == null
-                || price(trade.path("target1")) == null || price(trade.path("target2")) == null;
     }
 
     private static BigDecimal price(JsonNode value) {
@@ -635,9 +624,9 @@ final class LevelOneCommand {
     }
 
     private static void reject(ObjectNode stock, ObjectNode trade, String action, String reason) {
-        trade.put("action", action).put("direction", "NEUTRAL").putNull("primaryStrategy");
+        trade.put("action", action).put("status", "NOT_QUALIFIED").put("direction", "NEUTRAL").putNull("primaryStrategy");
         clearTradeLevels(trade);
-        trade.put("entryTrigger", reason);
+        trade.put("entryTrigger", reason).put("invalidationCondition", "");
         trade.put("summary", reason);
         ((ObjectNode) trade.get("validity")).put("explanation", reason);
         stock.withArray("warnings").add(reason);

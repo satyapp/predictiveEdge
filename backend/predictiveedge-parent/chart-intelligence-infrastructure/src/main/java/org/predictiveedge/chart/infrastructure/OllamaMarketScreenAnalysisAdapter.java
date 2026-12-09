@@ -196,12 +196,13 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
         var status = !analysed ? StockAnalysisViews.Status.EVIDENCE_ONLY
                 : warnings.isEmpty() && action != StockAnalysisViews.Action.INSUFFICIENT_DATA
                         ? StockAnalysisViews.Status.COMPLETE : StockAnalysisViews.Status.PARTIAL;
-        boolean actionable = action == StockAnalysisViews.Action.BUY || action == StockAnalysisViews.Action.SELL;
-        String invalidation = trade.path("invalidationCondition").asText("");
-        String risk = candidate.risk();
-        if (!invalidation.isBlank() && !invalidation.equals(risk)) {
-            risk += " Invalidation: " + invalidation;
-        }
+        boolean hasPricePlan = switch (action) {
+            case BUY, SELL, CONDITIONAL_BUY, CONDITIONAL_SELL -> true;
+            default -> false;
+        };
+        var range = trade.path("entryRange");
+        var entryRange = hasPricePlan && range.path("minimum").isNumber() && range.path("maximum").isNumber()
+                ? new StockAnalysisViews.EntryRange(number(range.path("minimum")), number(range.path("maximum"))) : null;
         var detail = diagnostics.snapshot();
         if (stock.has("diagnosticFailure")) {
             var failure = json.treeToValue(stock.get("diagnosticFailure"), StockAnalysisViews.Failure.class);
@@ -209,11 +210,11 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
                     detail.elapsedMillis(), detail.aiRequests(), detail.previousFailures());
         }
         return new StockAnalysisViews.View(StockAnalysisViews.Horizon.INTRADAY, status, action, candidate.thesis(),
-                candidate.confirmation(), risk, analysed ? analysis.model() : null, analysis.generatedAt(),
-                null, actionable ? number(trade.path("entryPrice")) : null,
-                actionable ? number(trade.path("stopLoss")) : null, actionable ? number(trade.path("target1")) : null,
-                actionable ? number(trade.path("target2")) : null, List.copyOf(evidence), List.copyOf(warnings),
-                List.copyOf(strategies), detail, screenerAction);
+                candidate.confirmation(), candidate.risk(), analysed ? analysis.model() : null, analysis.generatedAt(),
+                null, hasPricePlan ? number(trade.path("entryPrice")) : null,
+                hasPricePlan ? number(trade.path("stopLoss")) : null, hasPricePlan ? number(trade.path("target1")) : null,
+                hasPricePlan ? number(trade.path("target2")) : null, List.copyOf(evidence), List.copyOf(warnings),
+                List.copyOf(strategies), detail, screenerAction, entryRange);
     }
 
     private static java.math.BigDecimal number(JsonNode value) {
@@ -240,8 +241,9 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
             // The structured result can lack a trigger when there is no actionable setup.
             confirmation = warnings.isEmpty() ? "No entry trigger was provided." : warnings.getFirst();
         }
-        String risk = warnings.isEmpty() ? recommendation.path("invalidationCondition").asText("") :
-                String.join(" ", warnings);
+        String invalidation = recommendation.path("invalidationCondition").asText("");
+        if (!invalidation.isBlank() && !warnings.contains(invalidation)) warnings.add(invalidation);
+        String risk = String.join(" ", warnings);
         if (risk.isBlank()) risk = "No candidate-specific risk warning was provided.";
         return new PreOpenOllamaAnalysis.CandidateInterpretation(stock.path("symbol").asText(), stance,
                 summary.isBlank() ? "No candidate summary was provided." : summary, confirmation, risk);

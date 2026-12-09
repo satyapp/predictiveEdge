@@ -193,13 +193,17 @@ export function validRiskSettings(settings: RiskSettings): boolean {
 }
 
 function levelOneRecommendation(candidate: AutomationCandidate, tradingDate: string, view?: StockAnalysisView): TradeRecommendation {
+  const range = view?.entryRange;
+  const rangeText = range ? 'Entry range ₹' + range.minimum.toLocaleString('en-IN')
+    + '–₹' + range.maximum.toLocaleString('en-IN') : undefined;
+  const levelOneReasoning = view ? [view.summary, rangeText, view.confirmation, view.risk].filter(Boolean).join('\n\n') : undefined;
   return {
     symbol: candidate.symbol, category: candidate.category, rank: candidate.rank, tradingDate,
     levelOneRunId: candidate.levelOneRunId, confidence: null, action: view?.action ?? 'UNAVAILABLE',
     entry: view?.entryPrice ?? null, stopLoss: view?.stopLoss ?? null,
     target1: view?.target1 ?? null, target2: view?.target2 ?? null,
     reasoning: view?.summary ?? 'Saved Level 1 recommendation is unavailable.',
-    levelOneReasoning: view?.summary,
+    levelOneReasoning,
   };
 }
 

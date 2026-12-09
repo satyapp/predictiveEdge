@@ -16,7 +16,7 @@ export type FreshStockViews = Partial<Record<AnalysisHorizon, StockAnalysisView>
 export type StockAnalysisView = {
   horizon: AnalysisHorizon;
   status: 'COMPLETE' | 'PARTIAL' | 'EVIDENCE_ONLY';
-  action: 'BUY' | 'SELL' | 'WAIT' | 'NO_TRADE' | 'INSUFFICIENT_DATA' | 'UNAVAILABLE';
+  action: 'BUY' | 'SELL' | 'CONDITIONAL_BUY' | 'CONDITIONAL_SELL' | 'WAIT' | 'NO_TRADE' | 'INSUFFICIENT_DATA' | 'UNAVAILABLE';
   summary: string;
   confirmation: string;
   risk: string;
@@ -24,6 +24,7 @@ export type StockAnalysisView = {
   generatedAt: string;
   score?: number | null;
   entryPrice?: number | null;
+  entryRange?: { minimum: number; maximum: number } | null;
   stopLoss?: number | null;
   target1?: number | null;
   target2?: number | null;

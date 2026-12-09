@@ -9,13 +9,14 @@ import java.util.UUID;
 public interface StockAnalysisViews {
     enum Horizon { INTRADAY, SHORT_TERM_POSITIONAL, LONG_TERM_POSITIONAL }
     enum Status { COMPLETE, PARTIAL, EVIDENCE_ONLY }
-    enum Action { BUY, SELL, WAIT, NO_TRADE, INSUFFICIENT_DATA, UNAVAILABLE }
+    enum Action { BUY, SELL, CONDITIONAL_BUY, CONDITIONAL_SELL, WAIT, NO_TRADE, INSUFFICIENT_DATA, UNAVAILABLE }
     enum AiResponse { NOT_REQUESTED, REQUEST_FAILED, RECEIVED, VALIDATED }
     enum FailureStage { EVIDENCE, REQUEST, AI_PROVIDER, RESPONSE_PROCESSING, APPLICATION }
 
     record Failure(FailureStage stage, String code, String detail) { }
     record Diagnostics(AiResponse aiResponse, Failure failure, Map<String, Long> elapsedMillis, int aiRequests,
             List<Failure> previousFailures) { }
+    record EntryRange(BigDecimal minimum, BigDecimal maximum) { }
 
     Horizon suggestedHorizon();
 
@@ -27,5 +28,5 @@ public interface StockAnalysisViews {
             String risk, String model, Instant generatedAt, BigDecimal score, BigDecimal entryPrice,
             BigDecimal stopLoss, BigDecimal target1, BigDecimal target2, List<String> evidence,
             List<String> warnings, List<String> strategyAssessments, Diagnostics diagnostics,
-            String screenerAction) { }
+            String screenerAction, EntryRange entryRange) { }
 }

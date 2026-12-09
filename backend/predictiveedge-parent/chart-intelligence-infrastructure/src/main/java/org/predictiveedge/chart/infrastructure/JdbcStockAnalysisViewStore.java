@@ -67,7 +67,7 @@ final class JdbcStockAnalysisViewStore {
                     """, (row, index) -> new View(Horizon.INTRADAY, Status.PARTIAL, legacyAction(row.getString(1)),
                     row.getString(2), row.getString(3), row.getString(4), row.getString(5),
                     row.getTimestamp(6).toInstant(), null, null, null, null, null, List.of(),
-                    List.of("Saved before detailed horizon views were available."), List.of(), null, null), selectionId));
+                    List.of("Saved before detailed horizon views were available."), List.of(), null, null, null), selectionId));
         }
         return List.copyOf(views);
     }

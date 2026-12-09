@@ -32,6 +32,7 @@ describe('automation trade plan', () => {
   it('loads saved Level 1 recommendations without calling Level 2', async () => {
     const calls = vi.fn(async () => Response.json([{
       horizon: 'INTRADAY', status: 'COMPLETE', action: 'SELL', summary: 'Saved Level 1 setup.',
+      confirmation: 'Check the five-minute close before 14:45 IST.', risk: 'Cancel after a close above resistance.',
       entryPrice: 801, stopLoss: 807, target1: 790, target2: 780,
     }]));
     vi.stubGlobal('fetch', calls);
@@ -45,10 +46,30 @@ describe('automation trade plan', () => {
       expect(calls).toHaveBeenCalledExactlyOnceWith(
         '/api/chart-intelligence/v1/stock-analysis-views/search/SBIN', expect.objectContaining({ method: 'GET' }));
       expect(result[0]).toMatchObject({ action: 'SELL', entry: 801, stopLoss: 807, target1: 790,
-        target2: 780, reasoning: 'Saved Level 1 setup.', levelOneRunId: 'run' });
+        target2: 780, reasoning: 'Saved Level 1 setup.', levelOneRunId: 'run',
+        levelOneReasoning: 'Saved Level 1 setup.\n\nCheck the five-minute close before 14:45 IST.\n\nCancel after a close above resistance.' });
       expect(result[1]).toMatchObject({ action: 'UNAVAILABLE', entry: null, stopLoss: null, target1: null });
       expect(suggestedQuantity(result[1], { capital: 100000, riskPercent: 1 })).toBe(0);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('keeps conditional prices visible without sizing a pending entry', async () => {
+    const [recommendation] = await createLocalAutomationDataSource('test-user').loadRecommendations({
+      tradingDate: buy.tradingDate,
+      candidates: [{ symbol: buy.symbol, category: buy.category, rank: 1, levelOne: {
+        horizon: 'INTRADAY', status: 'COMPLETE', action: 'CONDITIONAL_BUY', summary: 'Retest pending.',
+        entryPrice: 100, entryRange: { minimum: 99, maximum: 101 }, stopLoss: 90, target1: 125, target2: 130,
+        confirmation: 'A completed five-minute bar holds the retest before 15:30 IST.',
+        risk: 'A close below support cancels the plan.', generatedAt: buy.tradingDate, evidence: [], warnings: [],
+      } }],
+    });
+
+    expect(recommendation).toMatchObject({
+      action: 'CONDITIONAL_BUY', entry: 100, stopLoss: 90, target1: 125, target2: 130,
+    });
+    expect(recommendation.levelOneReasoning).toContain('Entry range ₹99–₹101');
+    expect(recommendation.levelOneReasoning).toContain('A completed five-minute bar holds the retest before 15:30 IST.');
+    expect(tradePlan(recommendation, { capital: 100000, riskPercent: 1 })).toMatchObject({ valid: false, quantity: 0 });
   });
 
   it('requires saved FIA input and sends the backtest only when supplied', async () => {

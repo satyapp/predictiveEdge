@@ -38,11 +38,11 @@ import org.predictiveedge.intelligence.connector.HistoricalCandleEvidenceConnect
 class LevelOneCommandTest {
     private static final String TEST_PROMPT = "You are the Level 1 advisory analyst. Return structured JSON.";
     private static final String RECOMMENDATION_SUMMARY = """
-            Buy after volume confirmation.
-            The intraday bars show price holding above the range.
+            Support/resistance setup on five-minute bars.
             The prior-session levels support the setup.
-            The trigger requires volume confirmation.
-            A close below the stop invalidates the setup.
+            The latest completed candles show price holding above support.
+            Entry depends on the closing volume check.
+            Nearby resistance limits the room for a continuation.
             """.strip();
     private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
     private final LevelOneCommand command = new LevelOneCommand(json, TEST_PROMPT);
@@ -83,10 +83,85 @@ class LevelOneCommandTest {
 
         assertThat(transport.systemPrompt).isEqualTo(prompt);
         assertThat(transport.request.path("promptVersion").asText()).isEqualTo("1.4.0");
-        assertThat(transport.request.path("schemaVersion").asText()).isEqualTo("3.0.0");
-        assertThat(transport.schema.at("/properties/schemaVersion/enum/0").asText()).isEqualTo("3.0.0");
-        assertThat(result.analysis().path("schemaVersion").asText()).isEqualTo("3.0.0");
+        assertThat(transport.request.path("schemaVersion").asText()).isEqualTo("4.0.0");
+        assertThat(transport.schema.at("/properties/schemaVersion/enum/0").asText()).isEqualTo("4.0.0");
+        assertThat(transport.schema.at("/properties/stockAnalyses/items/properties/recommendation/properties/action/enum"))
+                .isEqualTo(json.createArrayNode().add("BUY").add("SELL").add("CONDITIONAL_BUY")
+                        .add("CONDITIONAL_SELL").add("INSUFFICIENT_DATA").add("UNAVAILABLE"));
+        assertThat(result.analysis().path("schemaVersion").asText()).isEqualTo("4.0.0");
         assertThat(result.snapshot().path("promptVersion").asText()).isEqualTo("1.4.0");
+    }
+
+    @Test
+    void preservesTheConditionalEntryRuleWithoutMakingItExecutionEligible() throws Exception {
+        var transport = new FixtureTransport();
+        transport.action = "CONDITIONAL_SELL";
+        transport.direction = "SHORT";
+        transport.primaryStrategyConfirmed = false;
+        transport.validRewardRisk = true;
+        transport.entryTrigger = "Consider a short if a completed five-minute bar rejects 101 and closes within 99–101 before 15:30 IST.";
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "SHORT_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        var stock = result.analysis().at("/stockAnalyses/0");
+        var recommendation = stock.path("recommendation");
+        assertThat(recommendation.path("action").asText()).isEqualTo("CONDITIONAL_SELL");
+        assertThat(recommendation.path("status").asText()).isEqualTo("PENDING_TRIGGER");
+        assertThat(recommendation.path("executionEligible").isBoolean()).isTrue();
+        assertThat(recommendation.path("executionEligible").asBoolean()).isFalse();
+        assertThat(recommendation.path("entryPrice").asInt()).isEqualTo(100);
+        assertThat(recommendation.at("/entryRange/minimum").asInt()).isEqualTo(99);
+        assertThat(recommendation.at("/entryRange/maximum").asInt()).isEqualTo(101);
+        assertThat(recommendation.path("stopLoss").asInt()).isEqualTo(110);
+        assertThat(recommendation.path("target1").asInt()).isEqualTo(75);
+        assertThat(recommendation.path("target2").asInt()).isEqualTo(70);
+        var candidate = OllamaMarketScreenAnalysisAdapter.toCandidateInterpretation(stock);
+        assertThat(candidate.stance()).isEqualTo("CONDITIONAL_SELL");
+        assertThat(candidate.thesis()).isEqualTo(RECOMMENDATION_SUMMARY);
+        assertThat(candidate.confirmation()).isEqualTo(transport.entryTrigger);
+    }
+
+    @Test
+    void preservesAConditionalBuyWhenAllFourStrategiesConfirmButEntryIsPending() throws Exception {
+        var transport = new FixtureTransport();
+        transport.action = "CONDITIONAL_BUY";
+        transport.allStrategiesConfirmed = true;
+        transport.validRewardRisk = true;
+        transport.entryTrigger = "Consider a long only after a retest of 100 closes back above it on a completed five-minute bar before 15:30 IST.";
+        transport.invalidation = "A completed five-minute bar closes below 98 before entry.";
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        var stock = result.analysis().at("/stockAnalyses/0");
+        var recommendation = stock.path("recommendation");
+        assertThat(recommendation.path("strategyMatches").toString()).isEqualTo("[true,true,true,true]");
+        assertThat(recommendation.path("primaryStrategy").asText()).isEqualTo("SUPPORT_RESISTANCE");
+        assertThat(recommendation.path("status").asText()).isEqualTo("PENDING_TRIGGER");
+        assertThat(recommendation.at("/entryRange/maximum").asInt()).isEqualTo(101);
+        assertThat(recommendation.path("executionEligible").asBoolean()).isFalse();
+        var candidate = OllamaMarketScreenAnalysisAdapter.toCandidateInterpretation(stock);
+        assertThat(candidate.stance()).isEqualTo("CONDITIONAL_BUY");
+        assertThat(candidate.confirmation()).isEqualTo(transport.entryTrigger);
+        assertThat(candidate.risk()).endsWith(transport.invalidation);
+    }
+
+    @Test
+    void anotherStrategyCanSupplyAnEntryWhenSupportResistanceIsUnconfirmed() throws Exception {
+        for (String action : List.of("BUY", "CONDITIONAL_BUY")) {
+            var transport = new FixtureTransport();
+            transport.action = action;
+            transport.primaryStrategyOverride = "VWAP_BREAKOUT";
+            transport.primaryStrategyConfirmed = false;
+            transport.validRewardRisk = true;
+            var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                    transport, "test-model", 4096, 65536);
+
+            var recommendation = result.analysis().at("/stockAnalyses/0/recommendation");
+            assertThat(recommendation.path("action").asText()).isEqualTo(action);
+            assertThat(recommendation.path("primaryStrategy").asText()).isEqualTo("VWAP_BREAKOUT");
+            assertThat(recommendation.at("/strategyMatches/0").asBoolean()).isFalse();
+            assertThat(recommendation.at("/strategyMatches/2").asBoolean()).isTrue();
+        }
     }
 
     @Test
@@ -220,7 +295,10 @@ class LevelOneCommandTest {
                 .isFalse();
         var stock = result.analysis().path("stockAnalyses").path(0);
         assertThat(stock.has("setupScore")).isFalse();
-        assertThat(stock.path("recommendation").path("action").asText()).isEqualTo("NO_TRADE");
+        assertThat(stock.at("/recommendation/action").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(stock.at("/recommendation/status").asText()).isEqualTo("NOT_QUALIFIED");
+        assertThat(stock.at("/recommendation/summary").asText()).contains("Gross reward-to-risk");
+        assertThat(stock.has("diagnosticFailure")).isFalse();
         assertThat(stock.path("recommendation").path("executionEligible").asBoolean()).isFalse();
         assertThat(result.analysis().path("consolidatedOpportunities").isEmpty()).isTrue();
     }
@@ -234,9 +312,9 @@ class LevelOneCommandTest {
 
         var stock = result.analysis().at("/stockAnalyses/0");
         assertThat(stock.at("/recommendation/action").asText()).isEqualTo("BUY");
-        assertThat(stock.at("/recommendation/strategyMatches").toString()).isEqualTo("[true,false,true]");
+        assertThat(stock.at("/recommendation/strategyMatches").toString()).isEqualTo("[true,false,true,false]");
         assertThat(result.analysis().path("strategyOrder").toString())
-                .isEqualTo("[\"SUPPORT_RESISTANCE\",\"PREVIOUS_DAY_HIGH_LOW\",\"VWAP_BREAKOUT\"]");
+                .isEqualTo("[\"SUPPORT_RESISTANCE\",\"PREVIOUS_DAY_HIGH_LOW\",\"VWAP_BREAKOUT\",\"OPENING_RANGE_BREAKOUT\"]");
         assertThat(stock.at("/recommendation/executionEligible").asBoolean()).isFalse();
         assertThat(stock.at("/recommendation/rewardRiskRatioTarget1").decimalValue())
                 .isEqualByComparingTo("2.181818181818182");
@@ -254,7 +332,7 @@ class LevelOneCommandTest {
                 transport, "test-model", 4096, 65536);
 
         var trade = result.analysis().at("/stockAnalyses/0/recommendation");
-        assertThat(trade.path("action").asText()).isEqualTo("NO_TRADE");
+        assertThat(trade.path("action").asText()).isEqualTo("UNAVAILABLE");
         assertThat(trade.path("summary").asText()).contains("primary strategy did not confirm");
     }
 
@@ -387,18 +465,31 @@ class LevelOneCommandTest {
 
         assertThat(transport.calls).isEqualTo(2);
         assertThat(transport.systemPrompt).contains("response schema violations", "target1", "type");
-        assertThat(result.analysis().at("/stockAnalyses/0/recommendation/action").asText()).isEqualTo("NO_TRADE");
+        assertThat(result.analysis().at("/stockAnalyses/0/recommendation/action").asText()).isEqualTo("UNAVAILABLE");
     }
 
     @Test
-    void turnsBuyWithoutAStopLossIntoNoTradeWithAWarning() throws Exception {
+    void marksRecommendationUnavailableWhenABuyHasNoStopLoss() throws Exception {
         var transport = new FixtureTransport();
         transport.missingStopLoss = true;
         var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
                 transport, "test-model", 4096, 65536);
         var stock = result.analysis().path("stockAnalyses").path(0);
-        assertThat(stock.path("recommendation").path("action").asText()).isEqualTo("NO_TRADE");
-        assertThat(stock.path("warnings").toString()).contains("BUY or SELL is not issued");
+        assertThat(stock.path("recommendation").path("action").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(stock.path("warnings").toString()).contains("both entry range bounds, stop loss and both targets are required");
+    }
+
+    @Test
+    void aNumericEntryPriceDoesNotReplaceEitherRangeBound() throws Exception {
+        for (String action : List.of("BUY", "CONDITIONAL_BUY")) {
+            var transport = new FixtureTransport();
+            transport.action = action;
+            transport.validRewardRisk = true;
+            transport.missingEntryRangeMaximum = true;
+            var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), false,
+                    transport, "test-model", 4096, 65536);
+            assertThat(result.analysis().at("/stockAnalyses/0/recommendation/action").asText()).isEqualTo("UNAVAILABLE");
+        }
     }
 
     @Test
@@ -522,11 +613,18 @@ class LevelOneCommandTest {
     }
 
     private final class FixtureTransport implements StructuredChatCompletionTransport {
+        private String action = "BUY";
+        private String direction = "LONG";
+        private String entryTrigger = "Volume confirmation";
+        private String invalidation = "Below stop";
+        private String primaryStrategyOverride;
         private boolean unexpectedSymbol;
         private boolean validRewardRisk;
         private boolean primaryStrategyConfirmed = true;
+        private boolean allStrategiesConfirmed;
         private boolean wrongPriceTypeOnFirstCall;
         private boolean missingStopLoss;
+        private boolean missingEntryRangeMaximum;
         private boolean wrongRequestIdOnFirstCall;
         private int calls;
         private JsonNode request;
@@ -550,18 +648,23 @@ class LevelOneCommandTest {
                 response.putArray("warnings");
                 var stock = response.putArray("stockAnalyses").addObject()
                         .put("symbol", unexpectedSymbol ? "UNEXPECTED" : "DEMO");
-                String primary = request.at("/strategyConfiguration/enabledStrategies/0/strategyId").asText();
-                var trade = stock.putObject("recommendation").put("action", "BUY").put("direction", "LONG")
+                String primary = primaryStrategyOverride == null
+                        ? request.at("/strategyConfiguration/enabledStrategies/0/strategyId").asText()
+                        : primaryStrategyOverride;
+                boolean shortPlan = "SHORT".equals(direction);
+                var trade = stock.putObject("recommendation").put("action", action).put("direction", direction)
                         .put("summary", RECOMMENDATION_SUMMARY)
                         .put("primaryStrategy", primary).put("entryPrice", 100)
-                        .put("entryTrigger", "Volume confirmation").put("stopLoss", 90)
-                        .put("target1", validRewardRisk ? 125 : 105).put("target2", 130)
-                        .put("invalidationCondition", "Below stop");
+                        .put("entryTrigger", entryTrigger).put("stopLoss", shortPlan ? 110 : 90)
+                        .put("target1", validRewardRisk ? (shortPlan ? 75 : 125) : 105)
+                        .put("target2", shortPlan ? 70 : 130)
+                        .put("invalidationCondition", invalidation);
                 trade.putObject("entryRange").put("minimum", 99).put("maximum", 101);
+                if (missingEntryRangeMaximum) ((ObjectNode) trade.get("entryRange")).putNull("maximum");
                 var matches = trade.putArray("strategyMatches");
                 int strategyCount = request.at("/strategyConfiguration/enabledStrategies").size();
                 for (int index = 0; index < strategyCount; index++)
-                    matches.add(index == 0 ? primaryStrategyConfirmed : index % 2 == 0);
+                    matches.add(allStrategiesConfirmed || (index == 0 ? primaryStrategyConfirmed : index % 2 == 0));
                 if (missingStopLoss) trade.putNull("stopLoss");
                 var validity = trade.putObject("validity").put("explanation", "Fixture");
                 validity.putArray("conditionsMet").add("Volume confirmation");

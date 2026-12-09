@@ -219,6 +219,8 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
   const reasoningPanel = useRef<HTMLElement>(null);
 
   const settings = run.settings;
+  const editedRow = rows.find(row => automationRowId(row.recommendation) === editing);
+  const editingConditional = editedRow?.recommendation.action.startsWith('CONDITIONAL_');
 
   const active = rows.find((row) => automationRowId(row.recommendation) === selectedRow) ?? rows[0];
   const activeSymbol = active ? automationRowId(active.recommendation) : '';
@@ -318,12 +320,13 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
     if (!row) return;
     const { recommendation } = row;
     setEditing(symbol); setEditError('');
-    setEditForm({ entry: String(recommendation.entry ?? ''), stopLoss: String(recommendation.stopLoss ?? ''), target1: String(recommendation.target1 ?? ''), target2: String(recommendation.target2 ?? ''), quantity: String(tradePlan(recommendation, settings, row.quantityOverride).quantity), confidence: String(recommendation.confidence ?? ''), action: recommendation.action === 'SELL' ? 'SELL' : 'BUY', reasoning: recommendation.reasoning });
+    const short = recommendation.action === 'SELL' || recommendation.action === 'CONDITIONAL_SELL';
+    setEditForm({ entry: String(recommendation.entry ?? ''), stopLoss: String(recommendation.stopLoss ?? ''), target1: String(recommendation.target1 ?? ''), target2: String(recommendation.target2 ?? ''), quantity: String(tradePlan(recommendation, settings, row.quantityOverride).quantity), confidence: String(recommendation.confidence ?? ''), action: short ? 'SELL' : 'BUY', reasoning: recommendation.reasoning });
   }
 
   function saveEdit(event: FormEvent) {
     event.preventDefault();
-    const row = rows.find((item) => automationRowId(item.recommendation) === editing);
+    const row = editedRow;
     if (!row || !editForm) return;
     const draft: TradeRecommendation = { ...row.recommendation, entry: Number(editForm.entry), stopLoss: Number(editForm.stopLoss), target1: Number(editForm.target1), target2: Number(editForm.target2), confidence: editForm.confidence.trim() ? Number(editForm.confidence) : null, action: editForm.action, reasoning: editForm.reasoning };
     const quantity = Number(editForm.quantity);
@@ -333,7 +336,8 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
     if (draft.confidence !== null && !(draft.confidence >= 0 && draft.confidence <= 100)) return setEditError('Confidence must be between 0 and 100.');
     updateRow(automationRowId(row.recommendation), current => ({
       ...current,
-      recommendation: { ...draft, levelOneReasoning: current.recommendation.levelOneReasoning ?? current.recommendation.reasoning },
+      recommendation: { ...draft, action: editingConditional ? current.recommendation.action : draft.action,
+        levelOneReasoning: current.recommendation.levelOneReasoning ?? current.recommendation.reasoning },
       quantityOverride: quantity === plan.suggestedQuantity ? null : quantity,
     }));
     setEditing(undefined);
@@ -371,7 +375,7 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
             <td>{displayDate(r.tradingDate)}<small>{r.category}</small></td>
             <td><span className="aw-rank">#{r.rank}</span><small>{row.levelTwo ? `${row.levelTwo.confidencePercent}% Level 2 confidence` : r.confidence === null ? '—' : `${r.confidence}% confidence`}</small></td>
             <td><button type="button" className="aw-link" onClick={() => viewReasoning(id)}>Level 1 AI Reasoning</button></td>
-            <td><span className={`aw-action ${r.action.toLowerCase()}`}>{r.action}</span><small>{price(r.entry)}</small></td>
+            <td><span className={`aw-action ${r.action.toLowerCase()}`}>{r.action.replaceAll('_', ' ')}</span><small>{price(r.entry)}</small></td>
             <td>{price(r.stopLoss)}</td>
             <td>{price(r.target1)}<small>{price(r.target2)}</small></td>
             <td><b>{plan.quantity}</b>{row.quantityOverride !== null && <small>edited</small>}</td>
@@ -447,10 +451,12 @@ function AutomationRunView({ run, dataSource, onChange }: { run: AutomationRun; 
 
     {editing && editForm && <div className="aw-modal-backdrop" role="presentation" onMouseDown={() => setEditing(undefined)}>
       <form className="aw-modal" role="dialog" aria-modal="true" aria-label={`Edit trade ${editing}`} onSubmit={saveEdit} onMouseDown={(event) => event.stopPropagation()}>
-        <header><div><span>EDIT TRADE</span><h2>{rows.find(row => automationRowId(row.recommendation) === editing)?.recommendation.symbol}</h2></div><button type="button" aria-label="Close" onClick={() => setEditing(undefined)}>×</button></header>
+        <header><div><span>EDIT TRADE</span><h2>{editedRow?.recommendation.symbol}</h2></div><button type="button" aria-label="Close" onClick={() => setEditing(undefined)}>×</button></header>
         <div className="aw-modal-grid">{([['entry', 'Entry price'], ['stopLoss', 'Stop loss'], ['target1', 'Target 1'], ['target2', 'Target 2'], ['quantity', 'Quantity'], ['confidence', 'Confidence %']] as const).map(([key, label]) =>
           <label key={key} className="aw-field">{label}<input type="number" step="any" value={editForm[key]} onChange={(event) => setEditForm({ ...editForm, [key]: event.target.value })} /></label>)}
-          <label className="aw-field">Action<select value={editForm.action} onChange={(event) => setEditForm({ ...editForm, action: event.target.value as TradeAction })}><option>BUY</option><option>SELL</option></select></label>
+          <label className="aw-field">Action<select value={editForm.action}
+            disabled={editingConditional}
+            onChange={(event) => setEditForm({ ...editForm, action: event.target.value as TradeAction })}><option>BUY</option><option>SELL</option></select></label>
         </div>
         <label className="aw-field">Reasoning / user override notes<textarea value={editForm.reasoning} onChange={(event) => setEditForm({ ...editForm, reasoning: event.target.value })} /></label>
         {editError && <p className="aw-modal-warning" role="alert">{editError}</p>}

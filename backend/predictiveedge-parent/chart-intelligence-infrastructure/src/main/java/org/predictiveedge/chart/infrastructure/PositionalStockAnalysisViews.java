@@ -219,7 +219,7 @@ final class PositionalStockAnalysisViews implements StockAnalysisViews {
             diagnostics.elapsed("responseProcessing", processingStarted);
             return new View(horizon, status, action, summary, confirmation, risk, model.model(), clock.instant(),
                     null, null, null, null, null, List.copyOf(citations), List.copyOf(warnings), List.of(),
-                    diagnostics.snapshot(), null);
+                    diagnostics.snapshot(), null, null);
         } catch (JsonProcessingException | IllegalStateException failure) {
             if (processingStarted != 0) diagnostics.elapsed("responseProcessing", processingStarted);
             if (diagnostics.hasFailure()) return evidenceOnly(horizon, sources, warnings, diagnostics);
@@ -291,7 +291,7 @@ final class PositionalStockAnalysisViews implements StockAnalysisViews {
         return new View(horizon, Status.EVIDENCE_ONLY, action, failure.detail(), "",
                 "Review the available evidence and missing inputs before making a decision.", null, clock.instant(),
                 null, null, null, null, null, List.copyOf(sources.values()), List.copyOf(warnings), List.of(),
-                detail, null);
+                detail, null, null);
     }
 
     private static String normalized(String symbol) {

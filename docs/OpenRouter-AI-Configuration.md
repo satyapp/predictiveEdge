@@ -33,7 +33,7 @@ The file takes precedence over `PE_AI_LEVEL1_SYSTEM_PROMPT`. To use an inline ov
 set `PE_AI_LEVEL1_SYSTEM_PROMPT_FILE=` and supply `PE_AI_LEVEL1_SYSTEM_PROMPT`.
 File names follow `level1-system-prompt-v<major>.<minor>.txt`. The file version is recorded as
 `promptVersion`. Inline overrides use `promptVersion: custom`. The request and response schemas
-specify the JSON contract version, currently `3.0.0`, and the backend checks that they agree at startup.
+specify the JSON contract version, currently `4.0.0`, and the backend checks that they agree at startup.
 The compact response contains a recommendation per candidate, plus shared warnings.
 The recommendation's `strategyMatches` array contains one boolean per enabled strategy, in the request's order.
 Saved runs keep their original schema versions.

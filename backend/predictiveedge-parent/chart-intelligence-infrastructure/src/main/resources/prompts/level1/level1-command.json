@@ -16,6 +16,11 @@
         "strategyId": "VWAP_BREAKOUT",
         "priority": 3,
         "instructions": "Use a valid supplied session VWAP or calculate a bar-based estimate from completed session bars starting at the open. Use the volume-weighted mean of (high + low + close) / 3 and label it as an estimate. Check reclaim or breakdown, volume confirmation and invalidation."
+      },
+      {
+        "strategyId": "OPENING_RANGE_BREAKOUT",
+        "priority": 4,
+        "instructions": "Build the opening range from completed five-minute bars starting at the 09:15 IST open for openingRangeMinutes. Check for a completed close beyond the range with volume confirmation and identify what would invalidate the break. Without a complete opening range, this strategy is unconfirmed."
       }
     ],
     "preferMultipleIndependentConfirmations": true,

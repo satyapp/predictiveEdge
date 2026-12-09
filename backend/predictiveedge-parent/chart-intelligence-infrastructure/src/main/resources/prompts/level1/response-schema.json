@@ -11,7 +11,7 @@
 		"schemaVersion": {
 			"type": "string",
 			"enum": [
-				"3.0.0"
+				"4.0.0"
 			]
 		},
 		"analysisLevel": {
@@ -31,21 +31,23 @@
 					},
 					"recommendation": {
 						"type": "object",
+						"description": "BUY, SELL, CONDITIONAL_BUY and CONDITIONAL_SELL require an entry price within both range bounds, a stop loss, two targets, and an evidence-backed entry condition. Conditional levels apply only after confirmation.",
 						"additionalProperties": false,
 						"properties": {
 							"summary": {
 								"type": "string",
-								"pattern": "^[^\\r\\n]*\\S[^\\r\\n]*(?:\\r?\\n[^\\r\\n]*\\S[^\\r\\n]*){4,9}$",
-								"description": "Five to ten short, nonblank lines covering the action, supporting evidence, and the key conditions or gaps."
+								"pattern": "^[^\\S\\r\\n]*\\S[^\\r\\n]*(?:\\r?\\n[^\\S\\r\\n]*\\S[^\\r\\n]*){4,9}$",
+								"description": "Five to ten short, nonblank lines stating the action, strongest supporting evidence and decisive risk or blocker. Add lines beyond five only for distinct information that affects the decision."
 							},
 							"action": {
 								"type": "string",
 								"enum": [
 									"BUY",
 									"SELL",
-									"WAIT",
-									"NO_TRADE",
-									"INSUFFICIENT_DATA"
+									"CONDITIONAL_BUY",
+									"CONDITIONAL_SELL",
+									"INSUFFICIENT_DATA",
+									"UNAVAILABLE"
 								]
 							},
 							"direction": {
@@ -100,7 +102,7 @@
 							"entryTrigger": {
 								"type": "string",
 								"pattern": "\\S",
-								"description": "The proposed trigger for BUY or SELL, a pending condition for WAIT, or the reason an entry cannot be proposed."
+								"description": "The favorable entry condition and IST deadline for BUY, SELL and either conditional action, or the specific reason no entry can be proposed."
 							},
 							"stopLoss": {
 								"type": [

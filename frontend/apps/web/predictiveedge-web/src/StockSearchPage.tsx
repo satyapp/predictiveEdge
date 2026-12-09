@@ -198,17 +198,15 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
       const result = await analyzeIntradayOpportunity({ ...source.request, accessToken: session.accessToken,
         brokerAccountId: fyers.accountId, maximumCandidates: 1, selectedSymbol: stock.symbol, screenerCategory: stock.category });
       if (!result.historyRunId) throw new Error('The server did not return the saved Level 1 run.');
-      if (!result.ollama.invoked) throw new Error(result.ollama.overview || 'Fresh Level 1 analysis is unavailable.');
       const observationBySymbol=new Map(result.dataCopy.observations.map(value=>[value.symbol,value]));
       const assessmentBySymbol=new Map(result.deterministic.analyses.map(value=>[value.observation.symbol,value.assessment]));
       const rankingBySymbol=new Map(result.deterministic.ranking.candidates.map(value=>[value.symbol,value]));
       const candidate = result.ollama.candidates.find(value => value.symbol === stock.symbol);
       const observation = observationBySymbol.get(stock.symbol);
-      if (!candidate || !observation) throw new Error('No Level 1 analysis was returned for the selected stock.');
+      if (!candidate || !observation) throw new Error(result.ollama.overview || 'No Level 1 analysis was returned for the selected stock.');
       const assessment = assessmentBySymbol.get(stock.symbol);
       const action = candidate.stance === 'LONG_WATCH' ? 'BUY' : candidate.stance === 'SHORT_WATCH' ? 'SELL'
         : candidate.stance === 'INSUFFICIENT_EVIDENCE' ? 'INSUFFICIENT_DATA' : candidate.stance;
-      if (action === 'UNAVAILABLE') throw new Error(candidate.thesis);
       const analyzed: AnalyzedStock = {
         ...brokerStock(observation, stock.category),
         searchId: result.searchId,
@@ -218,8 +216,8 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
         rvol: action.replaceAll('_', ' '),
         support: assessment?.indicativeStop ? `Screener stop ${Number(assessment.indicativeStop).toLocaleString('en-IN')}` : '—',
         score: Math.round(rankingBySymbol.get(stock.symbol)?.score ?? 0),
-        analysis: { horizon: 'INTRADAY', status: 'PARTIAL', action, summary: candidate.thesis,
-          confirmation: candidate.confirmation, risk: candidate.risk, model: result.ollama.model,
+        analysis: { horizon: 'INTRADAY', status: result.ollama.invoked ? 'PARTIAL' : 'EVIDENCE_ONLY', action, summary: candidate.thesis,
+          confirmation: candidate.confirmation, risk: candidate.risk, model: result.ollama.invoked ? result.ollama.model : null,
           generatedAt: result.ollama.generatedAt, evidence: assessment?.reasons ?? [],
           warnings: result.ollama.cautions, screenerAction: assessment?.action },
       };

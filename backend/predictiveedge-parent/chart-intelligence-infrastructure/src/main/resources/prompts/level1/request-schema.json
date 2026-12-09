@@ -10,7 +10,7 @@
     },
     "schemaVersion": {
       "type": "string",
-      "enum": ["3.0.0"]
+      "enum": ["4.0.0"]
     },
     "analysisLevel": {
       "type": "string",
@@ -149,7 +149,8 @@
           "type": "boolean"
         },
         "allowNoTrade": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Allows UNAVAILABLE when no immediate or conditional entry qualifies."
         }
       },
       "required": ["totalCapital", "riskPerTradePercent", "minimumRewardRiskRatio", "maximumRiskPerTrade", "includeTradingCosts", "estimatedRoundTripCostBps", "allowExtendedEntry", "allowNoTrade"]
