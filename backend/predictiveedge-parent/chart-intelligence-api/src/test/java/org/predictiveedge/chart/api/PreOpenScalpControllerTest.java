@@ -46,7 +46,7 @@ class PreOpenScalpControllerTest {
         verify(store).append(saved.capture());
         assertThat(saved.getValue().runId()).isEqualTo(runId);
         when(store.findById(user, runId)).thenReturn(Optional.of(saved.getValue()));
-        var levelTwo = new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test", "09:15", "09:45", null);
+        var levelTwo = new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test", "09:15", "10:00", null);
         when(service.runLevelTwo(eq(user), eq("account"), any(), any())).thenReturn(levelTwo);
 
         var response = controller.levelTwo(identity, runId,
@@ -54,6 +54,38 @@ class PreOpenScalpControllerTest {
 
         assertThat(response.levelOneRunId()).isEqualTo(runId);
         verify(service).runLevelTwo(user, "account", levelOne, "INFY");
+    }
+
+    @Test
+    void restoresTodaysRunWithItsSavedPlans() throws Exception {
+        when(identity.user().id()).thenReturn(user);
+        when(service.tradingDate()).thenReturn(TODAY);
+        UUID runId = UUID.randomUUID();
+        var plan = new PreOpenScalp.ScalpPlan(1, "INFY", PreOpenScalp.Side.GAINER, PreOpenScalp.Direction.NO_TRADE,
+                null, null, null, null, PreOpenScalp.Conviction.LOW, "None", "Levels conflict", "Gap fill",
+                TODAY.minusDays(1), 75);
+        var levelTwo = new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test", "09:15", "10:00", plan);
+        when(store.findLatest(user, TODAY, PreOpenScalpController.LEVEL_ONE))
+                .thenReturn(Optional.of(saved(runId, PreOpenScalpController.LEVEL_ONE, levelOne())));
+        when(store.findPreOpenPlans(user, TODAY, runId)).thenReturn(List.of(saved(UUID.randomUUID(),
+                PreOpenScalpController.LEVEL_TWO, new PreOpenScalpController.LevelTwoResponse(runId, levelTwo))));
+
+        var restored = controller.latest(identity).getBody();
+
+        assertThat(restored).isEqualTo(new PreOpenScalpController.SavedScan(runId, levelOne(), List.of(levelTwo)));
+    }
+
+    @Test
+    void returnsNoContentWhenTheScanHasNotRunToday() {
+        when(identity.user().id()).thenReturn(user);
+        when(service.tradingDate()).thenReturn(TODAY);
+        when(store.findLatest(any(), any(), any())).thenReturn(Optional.empty());
+        assertThat(controller.latest(identity).getStatusCode().value()).isEqualTo(204);
+    }
+
+    private StoredAnalysisRun saved(UUID runId, String kind, Object result) throws Exception {
+        return new StoredAnalysisRun(runId, user, PreOpenScalpController.CATEGORY, kind, "file", "0".repeat(64), TODAY,
+                1, "model", Instant.EPOCH, json.writeValueAsString(result));
     }
 
     @Test

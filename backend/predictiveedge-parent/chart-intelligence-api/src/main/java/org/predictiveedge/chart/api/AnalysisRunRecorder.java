@@ -80,6 +80,15 @@ public final class AnalysisRunRecorder {
         }
     }
 
+    /** The newest run of this kind on the date, if there is one. */
+    Optional<AnalysisRunHistoryStore.StoredAnalysisRun> latest(UUID userId, LocalDate date, String resultKind) {
+        return store.findLatest(userId, date, resultKind);
+    }
+
+    List<AnalysisRunHistoryStore.StoredAnalysisRun> preOpenPlans(UUID userId, LocalDate date, UUID levelOneRunId) {
+        return store.findPreOpenPlans(userId, date, levelOneRunId);
+    }
+
     List<CompletedLevelTwo> latestLevelTwo(UUID userId, LocalDate date) {
         return store.findLatestLevelTwo(userId, date).stream()
                 .map(row -> new CompletedLevelTwo(row.category(), row.symbol(), readResult(row.resultJson()))).toList();

@@ -15,7 +15,7 @@ public final class PreOpenScalp {
 
     public enum Conviction { LOW, MEDIUM, HIGH }
 
-    /** When the prices were read, relative to the 9:15 to 9:45 AM scalping window. */
+    /** When the prices were read, relative to the 9:15 to 10:00 AM scalping window. */
     public enum Phase {
         /** Orders are still being collected, so the price can change. */
         INDICATIVE,
@@ -55,7 +55,7 @@ public final class PreOpenScalp {
      * the previous session, and its newest session is first.
      */
     public record StockContext(SelectedStock stock, SessionSummary previousSession, BigDecimal previousVwap,
-            BigDecimal previousFirstHalfHourHigh, BigDecimal previousFirstHalfHourLow,
+            BigDecimal previousWindowHigh, BigDecimal previousWindowLow,
             BigDecimal averageFiveMinuteRange, List<FiveMinuteCandle> previousCandles,
             List<SessionSummary> earlierSessions) {
         public StockContext {

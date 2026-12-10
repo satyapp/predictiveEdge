@@ -4,14 +4,17 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import java.util.List;
 import java.util.UUID;
 import org.predictiveedge.chart.application.PreOpenScalp.LevelOneRun;
 import org.predictiveedge.chart.application.PreOpenScalp.LevelTwoRun;
 import org.predictiveedge.chart.application.PreOpenScalpService;
 import org.predictiveedge.identity.application.IdentityService.AuthenticatedIdentity;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -48,18 +51,25 @@ public class PreOpenScalpController {
         return new LevelOneResponse(runId, run);
     }
 
+    /** Today's newest Level 1 run with its Level 2 plans, or no content when the user has not run the scan today. */
+    @GetMapping("/latest")
+    public ResponseEntity<SavedScan> latest(@AuthenticationPrincipal AuthenticatedIdentity identity) {
+        UUID userId = identity.user().id();
+        var today = service.tradingDate();
+        return history.latest(userId, today, LEVEL_ONE).map(saved -> new SavedScan(saved.runId(),
+                read(saved.resultJson(), LevelOneRun.class),
+                history.preOpenPlans(userId, today, saved.runId()).stream()
+                        .map(plan -> read(plan.resultJson(), LevelTwoResponse.class).run()).toList()))
+                .map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.noContent().build());
+    }
+
     @PostMapping("/{runId}/level-two")
     public LevelTwoResponse levelTwo(@AuthenticationPrincipal AuthenticatedIdentity identity,
             @PathVariable UUID runId, @Valid @RequestBody LevelTwoRequest request) {
         var saved = history.find(identity.user().id(), runId);
         if (!LEVEL_ONE.equals(saved.resultKind()))
             throw new IllegalArgumentException("The selected run is not a pre-open Level 1 run.");
-        LevelOneRun levelOne;
-        try {
-            levelOne = json.treeToValue(saved.result(), LevelOneRun.class);
-        } catch (JsonProcessingException failure) {
-            throw new IllegalStateException("The saved pre-open Level 1 run is invalid", failure);
-        }
+        LevelOneRun levelOne = read(saved.result().toString(), LevelOneRun.class);
         LevelTwoRun run = service.runLevelTwo(identity.user().id(), request.brokerAccountId(), levelOne,
                 request.symbol());
         var response = new LevelTwoResponse(runId, run);
@@ -72,6 +82,14 @@ public class PreOpenScalpController {
     @ExceptionHandler(AnalysisRunRecorder.AnalysisRunNotFoundException.class)
     void notFound() { }
 
+    private <T> T read(String saved, Class<T> type) {
+        try {
+            return json.readValue(saved, type);
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("The saved pre-open run is invalid", failure);
+        }
+    }
+
     private String serialize(Object value) {
         try {
             return json.writeValueAsString(value);
@@ -83,6 +101,8 @@ public class PreOpenScalpController {
     public record LevelTwoRequest(@NotBlank String brokerAccountId, @NotBlank String symbol) { }
 
     public record LevelOneResponse(UUID runId, LevelOneRun run) { }
+
+    public record SavedScan(UUID runId, LevelOneRun run, List<LevelTwoRun> plans) { }
 
     public record LevelTwoResponse(UUID levelOneRunId, LevelTwoRun run) { }
 }

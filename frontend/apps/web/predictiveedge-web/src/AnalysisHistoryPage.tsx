@@ -1,6 +1,18 @@
 import { useEffect, useState } from 'react';
 import { AnalysisHistoryDetail, AnalysisHistorySummary, loadAnalysisHistory, loadAnalysisHistoryDetail } from './analysisHistory';
 import { LevelTwoDetails } from './LevelTwoDetails';
+import type { PreOpenLevelTwoRun } from './preOpenScalp';
+
+function PreOpenPlan({ run, onOpenLevelOne }: { run: PreOpenLevelTwoRun; onOpenLevelOne: () => void }) {
+  const { plan } = run;
+  return <>
+    <h3>Level 2 · {plan.symbol} · {plan.decision.replace('_', ' ')}</h3>
+    <p>Scalping window {run.windowStart} to {run.windowEnd} IST</p>
+    {plan.decision !== 'NO_TRADE' && <p>Entry ₹{plan.entry} · Stop ₹{plan.stopLoss} · Target ₹{plan.target} · Reward : risk {plan.riskReward}</p>}
+    <p>Trigger: {plan.trigger}</p><p>Why: {plan.rationale}</p><p>Risk: {plan.risk}</p>
+    <button className="aw-secondary" onClick={onOpenLevelOne}>Open source Level 1 analysis</button>
+  </>;
+}
 
 export function AnalysisHistoryPage({ accessToken }: { accessToken: string }) {
   const [date, setDate] = useState('');
@@ -84,7 +96,15 @@ export function AnalysisHistoryPage({ accessToken }: { accessToken: string }) {
             {section.sourceSections.length > 0 && <p>Source sections: {section.sourceSections.join(', ')}</p>}
             {section.limitations.map((limitation, index) => <p key={index}>{limitation}</p>)}
           </article>)}
-        </> : 'ollama' in detail.result && detail.result.ollama ? <>
+        </> : 'stocks' in detail.result ? <>
+          <h3>Level 1 · Pre-open ranking</h3>
+          {detail.result.stocks.map(({ rank, mover, bias, score, analysis }) => <article key={mover.symbol}>
+            <h4>#{rank} {mover.symbol} · {bias.replace('_', ' ')}</h4>
+            <p>Pre-open ₹{mover.preOpenPrice} ({mover.percentChange}%) · Score {score}</p><p>{analysis}</p>
+          </article>)}
+        </> : 'run' in detail.result && detail.result.run.plan ? <PreOpenPlan run={detail.result.run}
+          onOpenLevelOne={() => { if ('run' in detail.result) setRunId(detail.result.levelOneRunId); }} />
+        : 'ollama' in detail.result && detail.result.ollama ? <>
           <h3>Level 1</h3><p>{detail.result.ollama.overview}</p>
           {detail.result.ollama.candidates.map(candidate => <article key={candidate.symbol}>
             <h4>{candidate.symbol} · {candidate.stance.replaceAll('_', ' ')}</h4>

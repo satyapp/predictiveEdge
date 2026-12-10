@@ -22,18 +22,18 @@ final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
     private static final int MAXIMUM_OUTPUT_TOKENS = 4096;
     private static final String SYSTEM = """
             You are PredictiveEdge's Level 2 scalping analyst for NSE cash equities. Plan at most one scalp for the
-            supplied stock, entered and exited between 9:15 and 9:45 AM IST on the trading date.
+            supplied stock, entered and exited between 9:15 and 10:00 AM IST on the trading date.
 
             You get today's pre-open price, the Level 1 view, a summary and every regular five-minute candle of the
             previous session, and summaries of earlier sessions with the newest first. Candles are arrays of
             [start time IST, open, high, low, close, volume]. No candle from the trading date exists yet.
 
             Work from that data only:
-            - Compare the pre-open price with the previous high, low, close, VWAP, closing-hour range and first
-              half-hour range to find the nearest support and resistance.
+            - Compare the pre-open price with the previous high, low, close, VWAP, closing-hour range and 9:15
+              to 10:00 range to find the nearest support and resistance.
             - Judge whether the gap is more likely to continue or to fill, and disagree with Level 1 when the candles do.
-            - Size the stop and target to what the stock can travel in 30 minutes. Use the average five-minute range
-              and the previous first half-hour range as a guide.
+            - Size the stop and target to what the stock can travel in 45 minutes. Use the average five-minute range
+              and the previous 9:15 to 10:00 range as a guide.
             - The entry must be within 5 percent of the pre-open price. LONG needs stop_loss < entry < target. SHORT
               needs target < entry < stop_loss.
             - Choose NO_TRADE, with null prices, when the levels conflict, the gap is exhausted or the target does not
@@ -61,7 +61,7 @@ final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
     @Override
     public PlanDraft plan(LocalDate tradingDate, StockContext stock) {
         ObjectNode input = json.createObjectNode().put("trading_date", tradingDate.toString())
-                .put("window", "09:15-09:45 IST");
+                .put("window", "09:15-10:00 IST");
         input.set("stock", stock(stock));
         try {
             JsonNode answer = json.readTree(transport.get().complete(model, SYSTEM, json.writeValueAsString(input),
@@ -87,8 +87,8 @@ final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
         ObjectNode previous = row.putObject("previous_session");
         summary(previous, context.previousSession());
         previous.put("vwap", context.previousVwap())
-                .put("first_half_hour_high", context.previousFirstHalfHourHigh())
-                .put("first_half_hour_low", context.previousFirstHalfHourLow())
+                .put("same_window_high", context.previousWindowHigh())
+                .put("same_window_low", context.previousWindowLow())
                 .put("average_five_minute_range", context.averageFiveMinuteRange());
         var candles = previous.putArray("five_minute_candles");
         context.previousCandles().forEach(candle -> candles.addArray().add(candle.start()).add(candle.open())

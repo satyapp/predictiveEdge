@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { AuthSession } from './auth';
 import { FyersConnectionStatus, loadFyersConnection } from './fyers';
 import {
-  PreOpenLevelOneRun, PreOpenLevelTwoRun, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, ScalpDirection,
+  loadLatestPreOpenScan, PreOpenLevelOneRun, PreOpenLevelTwoRun, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo,
+  ScalpDirection,
 } from './preOpenScalp';
 import './intraday-opportunity-engine.css';
 
@@ -28,6 +29,8 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   const [running, setRunning] = useState<'LEVEL_ONE' | 'LEVEL_TWO'>();
   const [notice, setNotice] = useState('');
   const open = useRef(true);
+  /** Set once the page has results or a scan has started, so a late reply cannot replace newer results. */
+  const restored = useRef(false);
 
   useEffect(() => {
     open.current = true;
@@ -45,12 +48,25 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     }
   }, [session.accessToken]);
 
+  useEffect(() => {
+    void loadLatestPreOpenScan(session.accessToken).then((saved) => {
+      if (!open.current || restored.current || !saved) return;
+      restored.current = true;
+      setLevelOne({ runId: saved.runId, run: saved.run }); setResults(saved.plans);
+    }).catch((failure) => {
+      if (open.current && !restored.current) setNotice(`Today’s saved results could not be loaded. ${message(failure, '')}`);
+    });
+  }, [session.accessToken]);
+
+  /** The previous results stay on the page until the new Level 1 run is ready. */
   async function scan() {
     if (!fyers?.connected) return setNotice('Connect FYERS in Settings before you run the pre-open scan.');
     if (!fyers.accountId) return setNotice('Reconnect FYERS in Settings because its account identity is unavailable.');
-    setNotice(''); setLevelOne(undefined); setResults([]); setFailures([]); setSelected([]); setRunning('LEVEL_ONE');
+    restored.current = true;
+    setNotice(''); setRunning('LEVEL_ONE');
     try {
-      setLevelOne(await runPreOpenLevelOne(session.accessToken));
+      const next = await runPreOpenLevelOne(session.accessToken);
+      setLevelOne(next); setResults([]); setFailures([]); setSelected([]);
     } catch (failure) { setNotice(message(failure, 'The pre-open scan failed.')); }
     finally { setRunning(undefined); }
   }
@@ -84,7 +100,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   const latest = results.at(-1);
 
   return <section className="intraday-engine">
-    <div className="intraday-title"><div><p className="eyebrow">NIFTY 500 · PRE-OPEN RESEARCH</p><h2>Intraday Screener</h2><p>Find the top pre-open gainers and losers, then plan scalps for the first 30 minutes of trading.</p></div><span>RESEARCH · NO AUTO-EXECUTION</span></div>
+    <div className="intraday-title"><div><p className="eyebrow">NIFTY 500 · PRE-OPEN RESEARCH</p><h2>Intraday Screener</h2><p>Find the top pre-open gainers and losers, then plan scalps for the first 45 minutes of trading.</p></div><span>RESEARCH · NO AUTO-EXECUTION</span></div>
 
     {notice && <p className="engine-note" role="status">{notice}</p>}
 
@@ -103,6 +119,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
       <div className="section-heading"><div><p className="eyebrow">STEP 2 · LEVEL 1 ANALYSIS</p><h3>Pre-open qualified stocks</h3><p>{run
         ? `${run.pricedStocks} of ${run.universeStocks} stocks priced at ${istTime(run.pricedAt)} IST on ${run.tradingDate}. ${run.model}`
         : 'The Ollama agent selects and ranks 20 stocks from the largest pre-open gainers and losers.'}</p></div><span>OLLAMA</span></div>
+      {run && running === 'LEVEL_ONE' && <p className="level-two-queue" role="status"><b>Level 1 is ranking the stocks</b><span>The previous results stay here until it finishes.</span></p>}
       {run?.warnings.map((warning) => <p className="engine-note" key={warning}>{warning}</p>)}
       {!run ? <div className="screener-empty"><i>◎</i><div><b>{running === 'LEVEL_ONE' ? 'Level 1 is ranking the stocks' : 'No pre-open stocks yet'}</b><p>{running === 'LEVEL_ONE'
         ? 'The local Ollama model can take a few minutes.' : 'Select Get the Pre-open Qualified Stocks to start.'}</p></div></div>
@@ -125,7 +142,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     </section>
 
     <section className="consolidated-panel" aria-busy={running === 'LEVEL_TWO'}>
-      <div className="section-heading"><div><p className="eyebrow">STEP 3 · LEVEL 2 ANALYSIS</p><h3>Scalping plans · 9:15 to 9:45 AM</h3><p>{latest
+      <div className="section-heading"><div><p className="eyebrow">STEP 3 · LEVEL 2 ANALYSIS</p><h3>Scalping plans · 9:15 to 10:00 AM</h3><p>{latest
         ? `${trades} of ${plans.length} stocks have a trade plan. Last result at ${istTime(latest.generatedAt)} IST. ${latest.model}`
         : 'The Haiku 5.5 agent plans each scalp from the previous day’s five-minute candles and recent daily prices.'}</p></div><span>HAIKU 5.5</span></div>
       {queue.length > 0 && <p className="level-two-queue" role="status"><b>Analysing {queue[0]}</b>{queue.length > 1 && <span>Waiting: {queue.slice(1).join(', ')}</span>}</p>}
@@ -141,6 +158,6 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
         </article>)}</div>}
     </section>
 
-    <div className="freshness-rule">ⓘ These plans are AI research, not trading instructions. Scores and conviction are not probabilities of profit. Check the live price before you act, and close any scalp by 9:45 AM.</div>
+    <div className="freshness-rule">ⓘ These plans are AI research, not trading instructions. Scores and conviction are not probabilities of profit. Check the live price before you act, and close any scalp by 10:00 AM.</div>
   </section>;
 }

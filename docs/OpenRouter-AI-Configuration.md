@@ -28,10 +28,11 @@ provider.
   gainers and losers.
 - Level 2 always uses OpenRouter with `PE_OPENROUTER_PRE_OPEN_LEVEL2_MODEL`, and it needs `OPENROUTER_API_KEY`. It runs
   only when the user selects stocks in the Level 1 ranking and starts it. The selected stocks go one at a time,
-  with one paid request per stock. Each request plans a 9:15 to 9:45 AM IST scalp from that stock's previous-session
+  with one paid request per stock. Each request plans a 9:15 to 10:00 AM IST scalp from that stock's previous-session
   five-minute candles and earlier daily summaries.
 
-The scan needs a connected FYERS account, and prices are final from 9:08 AM IST.
+The scan needs a connected FYERS account, and prices are final from 9:08 AM IST. The page restores the day's latest
+Level 1 run with its Level 2 plans until the user runs the scan again. Every run stays in Analysis History.
 
 ### Level 1 system prompt override
 

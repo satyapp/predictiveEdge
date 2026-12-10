@@ -1,5 +1,7 @@
 import { authenticatedFetch } from './auth';
 
+const ENDPOINT = '/api/chart-intelligence/v1/pre-open-scalps';
+
 export type ScalpDirection = 'LONG' | 'SHORT' | 'NO_TRADE';
 
 export type PreOpenStock = {
@@ -74,15 +76,25 @@ export async function runOneByOne<T>(symbols: string[], analyze: (symbol: string
   }
 }
 
+/** Today's newest Level 1 run with the Level 2 plans saved for it, or null when the scan has not run today. */
+export async function loadLatestPreOpenScan(accessToken: string) {
+  const response = await authenticatedFetch(`${ENDPOINT}/latest`, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (response.status === 204) return null;
+  if (!response.ok) throw await failure(response);
+  return response.json() as Promise<{ runId: string; run: PreOpenLevelOneRun; plans: PreOpenLevelTwoRun[] }>;
+}
+
 async function post<T>(accessToken: string, path: string, body?: object) {
-  const response = await authenticatedFetch(`/api/chart-intelligence/v1/pre-open-scalps${path}`, {
+  const response = await authenticatedFetch(`${ENDPOINT}${path}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
     body: body && JSON.stringify(body),
   });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => ({})) as { message?: string };
-    throw new Error(payload.message ?? `The pre-open scan failed (HTTP ${response.status}).`);
-  }
+  if (!response.ok) throw await failure(response);
   return response.json() as Promise<T>;
+}
+
+async function failure(response: Response) {
+  const payload = await response.json().catch(() => ({})) as { message?: string };
+  return new Error(payload.message ?? `The pre-open scan failed (HTTP ${response.status}).`);
 }

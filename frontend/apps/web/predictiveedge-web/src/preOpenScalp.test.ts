@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo } from './preOpenScalp';
+import { loadLatestPreOpenScan, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo } from './preOpenScalp';
 
 vi.mock('./auth', () => ({ authenticatedFetch: (path: string, init: RequestInit) => fetch(path, init) }));
 
@@ -31,6 +31,11 @@ describe('pre-open scan', () => {
     await runPreOpenLevelTwo('token', 'run-1', 'account-1', 'INFY');
     expect(request).toHaveBeenCalledWith('/api/chart-intelligence/v1/pre-open-scalps/run-1/level-two',
       expect.objectContaining({ method: 'POST', body: '{"brokerAccountId":"account-1","symbol":"INFY"}' }));
+  });
+
+  it('returns nothing to restore when the scan has not run today', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
+    await expect(loadLatestPreOpenScan('token')).resolves.toBeNull();
   });
 
   it('shows the reason sent by the server', async () => {
