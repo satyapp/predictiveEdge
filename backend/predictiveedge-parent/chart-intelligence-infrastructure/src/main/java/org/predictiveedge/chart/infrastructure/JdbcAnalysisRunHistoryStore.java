@@ -3,6 +3,7 @@ package org.predictiveedge.chart.infrastructure;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Objects;
@@ -74,6 +75,28 @@ public final class JdbcAnalysisRunHistoryStore implements AnalysisRunHistoryStor
                   and result_json->>'symbol'=?
                 order by created_at desc, run_id desc limit 1
                 """, this::mapRun, userId, date, category, symbol).stream().findFirst();
+    }
+
+    @Override
+    public Optional<StoredAnalysisRun> findLatestIntradayLevelOne(UUID userId, LocalDate date, String symbol,
+            Instant sessionOpen, Instant before) {
+        return jdbc.query("""
+                select run_id,user_id,category,result_kind,file_name,source_sha256,trading_date,
+                       candidate_count,stage_one_model,created_at,result_json::text
+                from chart_intelligence.analysis_run
+                where user_id=? and trading_date=? and created_at>=? and created_at<?
+                  and result_kind in ('CONSOLIDATED_LEVEL_ONE', 'MARKET_SCREEN_FULL')
+                  and result_json->>'searchId' is not null
+                  and result_json#>>'{ollama,invoked}'='true'
+                  and exists (
+                    select 1 from jsonb_array_elements(result_json#>'{ollama,candidates}') as candidate(value)
+                    where value->>'symbol'=?
+                      and value->>'stance' in ('LONG_WATCH', 'SHORT_WATCH', 'BUY', 'SELL',
+                                               'CONDITIONAL_BUY', 'CONDITIONAL_SELL', 'WAIT', 'NO_TRADE')
+                  )
+                order by created_at desc, run_id desc limit 1
+                """, this::mapRun, userId, date, Timestamp.from(sessionOpen), Timestamp.from(before), symbol)
+                .stream().findFirst();
     }
 
     @Override

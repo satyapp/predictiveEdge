@@ -25,6 +25,7 @@ import org.predictiveedge.broker.domain.MarketDataInstrumentKind;
 import org.predictiveedge.broker.spi.BrokerContext;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
 import org.predictiveedge.chart.application.FiaReviewEvidence;
+import org.predictiveedge.chart.application.MarketScreenOllamaAnalysisPort.PreviousRecommendation;
 import org.predictiveedge.chart.domain.IntradaySetupAction;
 import org.predictiveedge.chart.domain.MarketScreenCandidateRanker;
 import org.predictiveedge.chart.domain.MarketScreenObservation;
@@ -143,6 +144,27 @@ class LevelOneCommandTest {
         assertThat(candidate.stance()).isEqualTo("CONDITIONAL_BUY");
         assertThat(candidate.confirmation()).isEqualTo(transport.entryTrigger);
         assertThat(candidate.risk()).endsWith(transport.invalidation);
+    }
+
+    @Test
+    void sendsPreviousSameDayPlanOnlyToLevelOne() throws Exception {
+        var interval = StageOneIntelligenceEvidenceCollector.IntradayInterval.at(cutoff);
+        var date = screen().tradingDate();
+        var previousJson = "{\"action\":\"CONDITIONAL_BUY\",\"entryPrice\":101}";
+        var transport = new FixtureTransport();
+        for (int previousDays : List.of(0, 1)) {
+            var previous = new PreviousRecommendation("DEMO", date.minusDays(previousDays), previousJson);
+            var result = command.analyze(screen(), evidence(), Map.of("DEMO", "LONG_WATCH"), true,
+                    transport, "test-model", 4096, 65536, new AnalysisRunDiagnostics(), null, cutoff, interval, previous);
+            String path = "/stockCandidates/0/previousRecommendation";
+            if (previousDays == 0) {
+                assertThat(transport.request.at(path)).isEqualTo(json.readTree(previousJson));
+                assertThat(transport.systemPrompt).contains("Evaluate fresh evidence first");
+            } else {
+                assertThat(transport.request.at(path).isMissingNode()).isTrue();
+            }
+            assertThat(result.snapshot().at("/requests/0" + path).isMissingNode()).isTrue();
+        }
     }
 
     @Test

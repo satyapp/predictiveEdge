@@ -17,6 +17,8 @@ public interface AnalysisRunHistoryStore {
     Optional<StoredAnalysisRun> findById(UUID userId, UUID runId);
 
     Optional<StoredAnalysisRun> findLatestLevelOneFia(UUID userId, LocalDate date, String category, String symbol);
+    Optional<StoredAnalysisRun> findLatestIntradayLevelOne(UUID userId, LocalDate date, String symbol,
+            Instant sessionOpen, Instant before);
 
     List<CompletedLevelTwo> findLatestLevelTwo(UUID userId, LocalDate date);
 

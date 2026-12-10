@@ -201,6 +201,10 @@
               "type": "string"
             }
           },
+          "previousRecommendation": {
+            "type": "object",
+            "description": "Optional same-session Level 1 context for the same stock. Evaluate the new evidence independently."
+          },
           "evidence": {
             "type": "object",
             "additionalProperties": false,

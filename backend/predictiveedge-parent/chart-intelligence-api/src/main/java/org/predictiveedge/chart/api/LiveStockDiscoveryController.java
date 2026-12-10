@@ -64,8 +64,9 @@ public class LiveStockDiscoveryController {
         var analysisCommand = command(identity, request);
         String category = request.screenerCategory().isBlank() ? request.screenType().name() : request.screenerCategory();
         String symbol = LevelOneFiaReviewController.normalizedSymbol(request.selectedSymbol());
-        FiaReviewEvidence fiaReview = request.screenType() == MarketScreenType.INTRADAY_OPPORTUNITY
-                && request.maximumCandidates() == 1 && !symbol.isEmpty()
+        boolean singleIntradayStock = request.screenType() == MarketScreenType.INTRADAY_OPPORTUNITY
+                && request.maximumCandidates() == 1 && !symbol.isEmpty();
+        FiaReviewEvidence fiaReview = singleIntradayStock
                 ? history.latestLevelOneFia(identity.user().id(), request.tradingDate(), category, symbol).orElse(null)
                 : null;
         // Stock Search supplies a screener category. Existing standalone discovery callers omit it.
@@ -73,11 +74,15 @@ public class LiveStockDiscoveryController {
                 && (fiaReview == null || fiaReview.review().fiaResponse().isBlank())) {
             throw new IllegalArgumentException("Save the FIA review for this stock before running Level 1.");
         }
+        var previous = singleIntradayStock
+                ? history.previousIntradayLevelOne(identity.user().id(), request.tradingDate(), symbol,
+                        analysisCommand.analysisCutoff()).orElse(null)
+                : null;
         var live = service.analyze(analysisCommand);
         var run = record(identity, request, live.dataCopy());
         var stageOne = ollama.analyze(identity.user().id(), request.brokerAccountId(), live.deterministic(), run,
                 java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), fiaReview,
-                analysisCommand.analysisCutoff());
+                analysisCommand.analysisCutoff(), previous);
         UUID historyRunId = UUID.randomUUID();
         var response = new Response("PRELIMINARY_NOT_FINAL", live.dataCopy(), live.deterministic(),
                 stageOne.analysis(), stageOne.goldenCopy(), run.searchId(), historyRunId);

@@ -1,6 +1,7 @@
 package org.predictiveedge.chart.application;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.UUID;
 
 public interface MarketScreenOllamaAnalysisPort {
@@ -28,4 +29,13 @@ public interface MarketScreenOllamaAnalysisPort {
             long marketPreparationMillis, FiaReviewEvidence fiaReview, Instant analysisRequestedAt) {
         return analyze(userId, brokerAccountId, result, run, marketPreparationMillis, fiaReview);
     }
+
+    default StageOneAiResult analyze(UUID userId, String brokerAccountId,
+            MarketScreenHistoricalAnalysisService.Result result, ScreenerRunRecorder.ScreenerRun run,
+            long marketPreparationMillis, FiaReviewEvidence fiaReview, Instant analysisRequestedAt,
+            PreviousRecommendation previous) {
+        return analyze(userId, brokerAccountId, result, run, marketPreparationMillis, fiaReview, analysisRequestedAt);
+    }
+
+    record PreviousRecommendation(String symbol, LocalDate tradingDate, String json) { }
 }
