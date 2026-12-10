@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AuthSession } from './auth';
-import { BrokerOverview } from './broker';
-import { beginFyersConnection, disconnectFyersConnection, FyersConnectionStatus, loadFyersConnection } from './fyers';
+import { FyersConnectionStatus, loadFyersConnection } from './fyers';
 import { MarketScreenDecisionCard } from './PreOpenDecisionCard';
 import {
-  analyzeIntradayOpportunity, LiveMarketScreenAnalysisResponse, LiveMarketScreenCapability, loadLiveMarketScreenCapabilities,
+  analyzeIntradayOpportunity, LiveMarketScreenAnalysisResponse,
 } from './marketScreens';
 import './intraday-opportunity-engine.css';
 
@@ -28,19 +27,10 @@ const categories: ScreenerCategory[] = [
 
 type Candidate = LiveMarketScreenAnalysisResponse['deterministic']['ranking']['candidates'][number];
 
-export function IntradayOpportunityEngine({ session, broker, connectionBusy, onConnectZerodha, onDisconnectZerodha }: {
-  session: AuthSession;
-  broker?: BrokerOverview;
-  connectionBusy: boolean;
-  onConnectZerodha: () => void;
-  onDisconnectZerodha: () => void;
-}) {
+export function IntradayOpportunityEngine({ session }: { session: AuthSession }) {
   const [selectedCategory, setSelectedCategory] = useState(categories[0].id);
   const [timeframe, setTimeframe] = useState('5');
   const [recommendationLimit, setRecommendationLimit] = useState('2');
-  const [capability, setCapability] = useState<LiveMarketScreenCapability>();
-  const [nseEnabled, setNseEnabled] = useState(true);
-  const [trendlyneEnabled, setTrendlyneEnabled] = useState(true);
   const [fyers, setFyers] = useState<FyersConnectionStatus>();
   const [result, setResult] = useState<LiveMarketScreenAnalysisResponse>();
   const [consolidatedRuns, setConsolidatedRuns] = useState<Record<string, LiveMarketScreenAnalysisResponse>>({});
@@ -59,10 +49,7 @@ export function IntradayOpportunityEngine({ session, broker, connectionBusy, onC
   const aiCandidates = useMemo(() => new Map(result?.ollama.candidates.map((value) => [value.symbol, value])), [result]);
 
   useEffect(() => {
-    void Promise.all([loadLiveMarketScreenCapabilities(session.accessToken)
-      .then((values) => setCapability(values.find((value) => value.screenType === 'INTRADAY_OPPORTUNITY')))
-      .catch(() => setCapability(undefined)), loadFyersConnection(session.accessToken).then(setFyers)
-      .catch(() => setFyers(undefined))]);
+    void loadFyersConnection(session.accessToken).then(setFyers).catch(() => setFyers(undefined));
     if (new URLSearchParams(window.location.search).get('provider') === 'fyers') {
       window.history.replaceState({}, '', window.location.pathname);
       setNotice('FYERS authorization completed. Refreshing connection status…');
@@ -72,20 +59,9 @@ export function IntradayOpportunityEngine({ session, broker, connectionBusy, onC
     }
   }, [session.accessToken]);
 
-  async function toggleFyersConnection() {
-    setBusy(true); setNotice('');
-    try {
-      if (fyers?.connected) {
-        await disconnectFyersConnection(session.accessToken); setFyers(await loadFyersConnection(session.accessToken));
-      } else {
-        window.location.href = (await beginFyersConnection(session.accessToken)).authorizationUrl;
-      }
-    } catch (failure) { setNotice(failure instanceof Error ? failure.message : 'FYERS connection could not be changed.'); setBusy(false); }
-  }
-
   async function getStocks() {
-    if (!fyers?.connected) return setNotice('Connect FYERS before requesting qualified stocks. NSE is not silently substituted.');
-    if (!fyers.accountId) return setNotice('Reconnect FYERS because its account identity is unavailable.');
+    if (!fyers?.connected) return setNotice('Connect FYERS in Settings before requesting qualified stocks. NSE is not silently substituted.');
+    if (!fyers.accountId) return setNotice('Reconnect FYERS in Settings because its account identity is unavailable.');
     setBusy(true); setNotice(''); setResult(undefined); setSelectedSymbols([]); setConsolidatedRuns({});
     try {
       setResult(await analyzeIntradayOpportunity({ accessToken: session.accessToken, brokerAccountId: fyers.accountId,
@@ -114,15 +90,6 @@ export function IntradayOpportunityEngine({ session, broker, connectionBusy, onC
   return <section className="intraday-engine">
     <div className="intraday-title"><div><p className="eyebrow">NIFTY 500 · LIVE INTRADAY RESEARCH</p><h2>Intraday Screener</h2><p>Select a setup, scan the chosen universe, review first-level qualified stocks, then promote only the strongest evidence into consolidated analysis.</p></div><span>RESEARCH · NO AUTO-EXECUTION</span></div>
 
-    <section className="connection-bar" aria-label="Data source connections">
-      <div><p className="eyebrow">CONNECTIONS</p><h3>Research data sources</h3></div>
-      <div className="connection-toggles">
-        <button type="button" role="switch" aria-checked={broker?.zerodhaConnected === true} className={broker?.zerodhaConnected ? 'connected' : ''} disabled={connectionBusy || !broker?.zerodhaConfigured} onClick={broker?.zerodhaConnected ? onDisconnectZerodha : onConnectZerodha}><span><i>Z</i><b>Zerodha</b><small>{broker?.zerodhaConnected ? broker.zerodhaAccountId ?? 'Connected' : broker?.zerodhaConfigured ? 'Ready' : 'Setup required'}</small></span><em /></button>
-        <button type="button" role="switch" aria-checked={fyers?.connected === true} className={fyers?.connected ? 'connected' : ''} disabled={busy || fyers?.configured === false} onClick={() => void toggleFyersConnection()}><span><i>F</i><b>FYERS</b><small>{fyers?.connected ? fyers.accountId ?? 'Connected' : fyers?.configured === false ? 'Setup required' : 'Primary discovery'}</small></span><em /></button>
-        <button type="button" role="switch" aria-checked={nseEnabled && capability?.available === true} className={nseEnabled && capability?.available ? 'connected' : ''} disabled={!capability?.available} onClick={() => setNseEnabled((value) => !value)}><span><i>N</i><b>NSE</b><small>{capability?.available ? 'Fallback available' : 'Unavailable'}</small></span><em /></button>
-        <button type="button" role="switch" aria-checked={trendlyneEnabled} className={trendlyneEnabled ? 'connected' : ''} onClick={() => setTrendlyneEnabled((value) => !value)}><span><i>T</i><b>Trendlyne</b><small>Research evidence</small></span><em /></button>
-      </div>
-    </section>
     {notice && <p className="engine-note" role="status">{notice}</p>}
 
     <section className="category-workspace">
@@ -135,13 +102,13 @@ export function IntradayOpportunityEngine({ session, broker, connectionBusy, onC
         <label>Universe<select disabled><option>Nifty 500 · NSE EQ</option></select></label>
         <label>Timeframe<select value={timeframe} onChange={(event) => setTimeframe(event.target.value)}><option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option></select></label>
         <label>Recommendations<select value={recommendationLimit} onChange={(event) => setRecommendationLimit(event.target.value)}><option value="1">Best 1 stock</option><option value="2">Best 2 stocks</option></select></label>
-        <button className="start-engine" type="button" disabled={busy} onClick={() => void getStocks()}>{busy ? 'Running intelligence…' : fyers?.connected ? '⌕ Get qualified stocks' : 'Connect FYERS to get stocks'}</button>
+        <button className="start-engine" type="button" disabled={busy} onClick={() => void getStocks()}>{busy ? 'Running intelligence…' : fyers?.connected ? '⌕ Get qualified stocks' : 'Connect FYERS in Settings to get stocks'}</button>
       </div>
     </section>
 
     <section className="qualified-panel">
       <div className="section-heading"><div><p className="eyebrow">STEP 2 · FIRST-LEVEL INTELLIGENCE</p><h3>Qualified stocks</h3><p>Level-one AI and all enabled backend intelligence modules run for every qualified stock. The complete run and canonical evidence copy are persisted.</p></div><span>LEVEL 1 AI</span></div>
-      {categoryCandidates.length === 0 ? <div className="screener-empty"><i>{category.icon}</i><div><b>No qualified {category.label.toLowerCase()} stocks</b><p>Choose the setup and scan controls above, connect FYERS, then select Get qualified stocks.</p></div></div> : <div className="qualified-list">{categoryCandidates.map((candidate) => {
+      {categoryCandidates.length === 0 ? <div className="screener-empty"><i>{category.icon}</i><div><b>No qualified {category.label.toLowerCase()} stocks</b><p>Choose the setup and scan controls above, connect FYERS in Settings, then select Get qualified stocks.</p></div></div> : <div className="qualified-list">{categoryCandidates.map((candidate) => {
         const selected = selectedSymbols.includes(candidate.symbol);
         const ai = aiCandidates.get(candidate.symbol);
         return <article key={candidate.symbol} className={selected ? 'selected' : ''}><div className="qualified-summary"><span>#{candidate.rank}</span><div><h4>{candidate.symbol}</h4><small>₹{Number(candidate.lastPrice).toLocaleString('en-IN')} · {candidate.percentChange.toFixed(2)}%</small></div><strong>{candidate.score.toFixed(1)}</strong><em className={candidate.stance === 'LONG_WATCH' ? 'long' : 'short'}>{candidate.stance === 'LONG_WATCH' ? 'LONG' : 'SHORT'}</em><button type="button" onClick={() => setExpandedSymbol(expandedSymbol === candidate.symbol ? undefined : candidate.symbol)}>{expandedSymbol === candidate.symbol ? 'Hide analysis' : 'View level 1 AI'}</button><button type="button" className="promote" disabled={busy} onClick={() => void toggleConsolidated(candidate.symbol)}>{selected ? 'Remove from consolidated' : 'Add to consolidated'}</button></div>{expandedSymbol === candidate.symbol && ai && <MarketScreenDecisionCard candidate={ai} facts={facts.get(candidate.symbol)} ranking={rankings.get(candidate.symbol)} screenType={result!.deterministic.screenType} capital={100000} riskPercent={0.5} />}</article>;

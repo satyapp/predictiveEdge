@@ -3,6 +3,7 @@ import { AuthSession, clearStoredSession, loadStoredSession, login, logout, regi
 import { beginZerodhaConnection, BrokerOverview, disconnectZerodhaConnection, loadBrokerOverview, releaseZerodhaBrowserLease } from './broker';
 import { MarketIntelligenceDashboard } from './MarketIntelligenceDashboard';
 import { IntradayOpportunityEngine } from './IntradayOpportunityEngine';
+import { SettingsPage } from './SettingsPage';
 import { StockSearchPage } from './StockSearchPage';
 import { AutomationWorkspace } from './AutomationWorkspace';
 import { AnalysisHistoryPage } from './AnalysisHistoryPage';
@@ -213,9 +214,10 @@ function BrokerWorkspace({ session, onSignedOut }: { session: AuthSession; onSig
     </div>
     {workspacePage === 'HISTORY' && <AnalysisHistoryPage accessToken={session.accessToken} />}
     {workspacePage === 'MANUAL' && <MarketIntelligenceDashboard session={session} broker={broker} />}
-    {workspacePage === 'INTRADAY' && <IntradayOpportunityEngine session={session} broker={broker}
+    {workspacePage === 'INTRADAY' && <IntradayOpportunityEngine session={session} />}
+    {workspacePage === 'SETTINGS' && <SettingsPage session={session} broker={broker}
       connectionBusy={busy} onConnectZerodha={connectZerodha} onDisconnectZerodha={disconnectZerodha} />}
-    {!focusedPage && !['MANUAL', 'INTRADAY'].includes(workspacePage) && <FutureWorkspace title={pageTitle} />}
+    {!focusedPage && !['MANUAL', 'INTRADAY', 'SETTINGS'].includes(workspacePage) && <FutureWorkspace title={pageTitle} />}
     {brokerError && <p className="error" role="alert">{brokerError}</p>}
     {!focusedPage && <><div className="safety-banner"><span>LIVE</span><div><b>Live trading is locked</b><p>Execution remains unavailable until risk controls, audit persistence, and simulation quality gates are complete.</p></div></div>
     <div className="identity-summary"><span><small>VERIFIED EMAIL</small>{session.user.email}</span><span><small>VERIFIED MOBILE</small>{session.user.mobileNumber}</span></div></>}
