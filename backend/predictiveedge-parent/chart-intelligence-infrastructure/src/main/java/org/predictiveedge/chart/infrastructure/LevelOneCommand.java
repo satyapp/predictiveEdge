@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import com.networknt.schema.Schema;
 import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SpecificationVersion;
@@ -15,8 +16,12 @@ import java.math.MathContext;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
 import org.predictiveedge.chart.infrastructure.StageOneIntelligenceEvidenceCollector.IntradayInterval;
@@ -38,6 +44,17 @@ import org.predictiveedge.intelligence.connector.EvidenceDomain;
 final class LevelOneCommand {
     private static final String RESOURCES = "/prompts/level1/";
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
+    private static final String CLOCK_TIME = "(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?";
+    private static final String UTC_ZONE = "(?:UTC|GMT)\\b(?![+-]\\d{2}:?\\d{2})";
+    private static final Pattern UTC_TIMESTAMP = Pattern.compile(
+            "(?<!\\d)(\\d{4}-\\d{2}-\\d{2})[T ](" + CLOCK_TIME + ")(?:\\.\\d+)?\\s*(?:Z\\b|"
+                    + UTC_ZONE + "|\\+00:00)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern UTC_CLOCK = Pattern.compile(
+            "(?<![\\w:.+\\-])(" + CLOCK_TIME + ")(?:(?:\\s*" + UTC_ZONE
+                    + ")?\\s*(?:[-–—]|\\bto\\b)\\s*(" + CLOCK_TIME + "))?\\s*" + UTC_ZONE,
+            Pattern.CASE_INSENSITIVE);
+    private static final DateTimeFormatter CLOCK_MINUTES = DateTimeFormatter.ofPattern("HH:mm");
+    private static final DateTimeFormatter CLOCK_SECONDS = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final LocalTime SESSION_OPEN = LocalTime.of(9, 15);
     private static final LocalTime SESSION_CLOSE = LocalTime.of(15, 30);
     private static final int MAX_BATCH_SIZE = 5;
@@ -529,11 +546,51 @@ final class LevelOneCommand {
             if (input == null) throw new IllegalStateException("Level 1 returned an unexpected or duplicate candidate");
             var result = (ObjectNode) item;
             result.set("qualifiedScreenerCategories", input.get("qualifiedScreenerCategories"));
+            localizeRecommendationTimes(result.path("recommendation"));
             applyRisk(result, input.path("evidence"), request.path("analysisConfiguration"));
             validated.put(symbol, result);
         }
         if (!expected.isEmpty()) throw new IllegalStateException("Level 1 omitted one or more candidates");
+        localizeRecommendationTimes(response.path("warnings"));
         bySymbol.putAll(validated);
+    }
+
+    private static void localizeRecommendationTimes(JsonNode node) {
+        if (node instanceof ObjectNode object) {
+            object.properties().forEach(field -> {
+                JsonNode value = field.getValue();
+                if (value.isTextual()) field.setValue(TextNode.valueOf(marketTimeText(value.asText())));
+                else localizeRecommendationTimes(value);
+            });
+        } else if (node instanceof ArrayNode array) {
+            for (int index = 0; index < array.size(); index++) {
+                JsonNode value = array.get(index);
+                if (value.isTextual()) array.set(index, TextNode.valueOf(marketTimeText(value.asText())));
+                else localizeRecommendationTimes(value);
+            }
+        }
+    }
+
+    private static String marketTimeText(String text) {
+        String dates = UTC_TIMESTAMP.matcher(text).replaceAll(match -> {
+            try {
+                var local = LocalDateTime.parse(match.group(1) + "T" + match.group(2))
+                        .atOffset(ZoneOffset.UTC).atZoneSameInstant(MARKET_ZONE);
+                return local.toLocalDate() + " " + clockText(local.toLocalTime(), match.group(2)) + " IST";
+            } catch (DateTimeParseException invalidDate) {
+                return match.group();
+            }
+        });
+        return UTC_CLOCK.matcher(dates).replaceAll(match -> {
+            String start = clockText(LocalTime.parse(match.group(1)).plusMinutes(330), match.group(1));
+            if (match.group(2) == null) return start + " IST";
+            String end = clockText(LocalTime.parse(match.group(2)).plusMinutes(330), match.group(2));
+            return start + "–" + end + " IST";
+        });
+    }
+
+    private static String clockText(LocalTime time, String original) {
+        return time.format(original.length() == 5 ? CLOCK_MINUTES : CLOCK_SECONDS);
     }
 
     private static final class ResponseCorrectionException extends IllegalStateException {

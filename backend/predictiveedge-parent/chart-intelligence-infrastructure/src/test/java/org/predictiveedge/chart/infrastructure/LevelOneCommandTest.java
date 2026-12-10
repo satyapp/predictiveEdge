@@ -160,6 +160,28 @@ class LevelOneCommandTest {
     }
 
     @Test
+    void preservesCandleInputAndConvertsExplicitUtcTimesInTheSavedRecommendation() throws Exception {
+        var transport = new FixtureTransport();
+        transport.validRewardRisk = true;
+        transport.entryTrigger = "Volume must exceed the average of the 04:06–04:15 UTC pullback bars (about 69,748)."
+                + " Enter before 14:45 IST.";
+        transport.invalidation = "A repeat of the 2026-12-03T04:15:00Z failed hold cancels the setup.";
+        var evidence = evidence();
+        var originalCandles = evidence.at("/stocks/0/evidence_by_domain/MARKET_DATA/0/payload").deepCopy();
+        var result = command.analyze(screen(), evidence, Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        var payload = transport.request.at("/stockCandidates/0/evidence/marketData/0/payload");
+        assertThat(payload).isEqualTo(originalCandles);
+        var stock = result.analysis().at("/stockAnalyses/0");
+        var interpretation = OllamaMarketScreenAnalysisAdapter.toCandidateInterpretation(stock);
+        assertThat(interpretation.confirmation()).isEqualTo(
+                "Volume must exceed the average of the 09:36–09:45 IST pullback bars (about 69,748). Enter before 14:45 IST.");
+        assertThat(interpretation.risk()).contains("2026-12-03 09:45:00 IST failed hold");
+        assertThat(transport.calls).isEqualTo(1);
+    }
+
+    @Test
     void anAfternoonBuyRequiresCompletedFiveMinuteEvidence() throws Exception {
         var interval = StageOneIntelligenceEvidenceCollector.IntradayInterval.at(
                 Instant.parse("2026-12-03T06:00:01Z"));
