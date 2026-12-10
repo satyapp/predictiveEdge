@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
+import org.predictiveedge.chart.infrastructure.StageOneIntelligenceEvidenceCollector.IntradayInterval;
 import org.predictiveedge.chart.application.FiaReviewEvidence;
 import org.predictiveedge.chart.application.StockAnalysisViews.Failure;
 import org.predictiveedge.chart.application.StockAnalysisViews.FailureStage;
@@ -169,6 +170,14 @@ final class LevelOneCommand {
             Map<String, String> stances, boolean realTime, StructuredChatCompletionTransport transport,
             String model, int outputTokens, int contextTokens, AnalysisRunDiagnostics diagnostics,
             FiaReviewEvidence fiaReview, Instant requestSubmittedAt) throws JsonProcessingException {
+        return analyze(source, collected, stances, realTime, transport, model, outputTokens, contextTokens, diagnostics,
+                fiaReview, requestSubmittedAt, IntradayInterval.at(source.analysisCutoff()));
+    }
+
+    Result analyze(MarketScreenHistoricalAnalysisService.Result source, JsonNode collected,
+            Map<String, String> stances, boolean realTime, StructuredChatCompletionTransport transport,
+            String model, int outputTokens, int contextTokens, AnalysisRunDiagnostics diagnostics,
+            FiaReviewEvidence fiaReview, Instant requestSubmittedAt, IntradayInterval interval) throws JsonProcessingException {
         long preparationStarted = System.nanoTime();
         Instant cutoff = source.analysisCutoff();
         boolean includeFia = fiaReview != null && stances.containsKey(fiaReview.review().symbol())
@@ -210,14 +219,11 @@ final class LevelOneCommand {
         var candidates = json.createArrayNode();
         var stocks = new HashMap<String, JsonNode>();
         collected.path("stocks").forEach(stock -> stocks.put(stock.path("symbol").asText(), stock));
-        var analyses = new HashMap<String, MarketScreenHistoricalAnalysisService.InstrumentAnalysis>();
-        source.analyses().forEach(stock -> analyses.put(stock.assessment().symbol(), stock));
-        var base = baseRequest(source, cutoff, snapshotId, realTime);
+        var base = baseRequest(source, cutoff, snapshotId, realTime, interval);
         int[] nextEvidenceId = {1};
 
         for (var entry : stances.entrySet()) {
             String symbol = entry.getKey();
-            var analysis = analyses.get(symbol);
             var candidate = candidate(base, symbol, stocks.get(symbol), cutoff, realTime, nextEvidenceId);
             if (includeFia && symbol.equals(fiaReview.review().symbol())) {
                 var item = evidence("FYERS_FIA", "fiaResponse", symbol, requestSubmittedAt, fiaReview.savedAt(),
@@ -225,12 +231,11 @@ final class LevelOneCommand {
                         "User-pasted FYERS FIA stock research. observedAt is the Level 1 request submission time.");
                 ((ObjectNode) candidate.path("evidence")).putArray("fiaResponse").add(item.put("evidenceId", "E" + nextEvidenceId[0]++));
             }
-            if ("INSUFFICIENT_EVIDENCE".equals(entry.getValue())) {
+            if ("INSUFFICIENT_EVIDENCE".equals(entry.getValue())
+                    && !hasIntradayCandles(candidate.path("evidence"), interval.label(), false)) {
                 excludedCandidates.add(candidate);
-                String reason = analysis == null || analysis.assessment().reasons().isEmpty()
-                        ? "No usable historical technical assessment was available."
-                        : String.join(" ", analysis.assessment().reasons());
-                bySymbol.put(symbol, excluded(candidate, reason, FailureStage.EVIDENCE, "TECHNICAL_EVIDENCE_MISSING"));
+                bySymbol.put(symbol, excluded(candidate, "No " + interval.minutes() + "-minute candles were available for Level 1.",
+                        FailureStage.EVIDENCE, "INTRADAY_CANDLE_EVIDENCE_MISSING"));
             } else if (IMPORTANT_EVIDENCE.stream().allMatch(key -> candidate.path("evidence").path(key).isEmpty())) {
                 // Nothing to analyse: no important evidence at all, so the model is not called.
                 excludedCandidates.add(candidate);
@@ -301,7 +306,7 @@ final class LevelOneCommand {
     }
 
     private ObjectNode baseRequest(MarketScreenHistoricalAnalysisService.Result source, Instant cutoff,
-            String snapshotId, boolean realTime) {
+            String snapshotId, boolean realTime, IntradayInterval interval) {
         var base = json.createObjectNode().put("snapshotId", snapshotId).put("analysisLevel", "LEVEL_1")
                 .put("promptVersion", promptVersion).put("schemaVersion", schemaVersion);
         for (String key : java.util.List.of("strategyConfiguration",
@@ -317,6 +322,7 @@ final class LevelOneCommand {
         var config = base.putObject("analysisConfiguration").put("exchange", "NSE").put("segment", "EQUITY")
                 .put("tradingStyle", "INTRADAY").put("analysisDate", source.tradingDate().toString())
                 .put("analysisCutoffTime", cutoff.toString()).put("timezone", MARKET_ZONE.getId())
+                .put("intradayCandleMinutes", interval.minutes())
                 .put("marketSession", session).put("universe", "NSE_EQUITY")
                 .put("inputSource", realTime ? "REALTIME" : "FILE").put("externalDataRetrievalAllowed", false);
         config.set("openingRangeMinutes", template.get("openingRangeMinutes"));
@@ -370,9 +376,18 @@ final class LevelOneCommand {
             }
             if (!bucket.isEmpty()) evidence.set(key, bucket);
         }
-        // Only evidence from broker and external providers is sent to the AI. Our own screener observation and
-        // technical assessment are not, so the AI sees the same inputs the screener used only through provider data.
+        // Level 1 evaluates broker candles independently of the rule-based screener.
         return candidate;
+    }
+
+    private static boolean hasIntradayCandles(JsonNode evidence, String barInterval, boolean completedOnly) {
+        for (JsonNode item : evidence.path("marketData")) {
+            JsonNode payload = item.path("payload");
+            if (barInterval.equals(payload.path("bar_interval").asText()) && payload.path("bars").isArray()
+                    && !payload.path("bars").isEmpty()
+                    && (!completedOnly || payload.path("completed_bars").asInt() > 0)) return true;
+        }
+        return false;
     }
 
     private static Instant latestNewsTimestamp(JsonNode payload) {
@@ -565,9 +580,16 @@ final class LevelOneCommand {
             reject(stock, trade, "UNAVAILABLE", "The selected primary strategy did not confirm the proposed setup.");
             return;
         }
-        if (evidence.path("marketData").isEmpty() || evidence.path("historicalAndPredictive").isEmpty()
+        int candleMinutes = configuration.path("intradayCandleMinutes").asInt();
+        if (!hasIntradayCandles(evidence, candleMinutes + "M", !conditional)) {
+            String reason = conditional ? candleMinutes + "-minute candles are required for a conditional trade idea."
+                    : "A completed " + candleMinutes + "-minute candle is required for an immediate trade idea.";
+            reject(stock, trade, "INSUFFICIENT_DATA", reason);
+            return;
+        }
+        if (evidence.path("historicalAndPredictive").isEmpty()
                 || evidence.path("technicalAnalysis").isEmpty()) {
-            reject(stock, trade, "INSUFFICIENT_DATA", "Market data, daily history and technical evidence are required for a trade idea.");
+            reject(stock, trade, "INSUFFICIENT_DATA", "Daily history and technical evidence are required for a trade idea.");
             return;
         }
         BigDecimal low = price(trade.path("entryRange").path("minimum"));

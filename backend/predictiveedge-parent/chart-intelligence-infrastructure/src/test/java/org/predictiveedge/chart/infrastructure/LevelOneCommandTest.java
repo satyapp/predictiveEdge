@@ -146,6 +146,45 @@ class LevelOneCommandTest {
     }
 
     @Test
+    void usesThreeMinuteEvidenceEvenWhenTheRuleBasedScreenerHasInsufficientHistory() throws Exception {
+        var transport = new FixtureTransport();
+        transport.validRewardRisk = true;
+        var result = command.analyze(screen(), evidence(), Map.of("DEMO", "INSUFFICIENT_EVIDENCE"), false,
+                transport, "test-model", 4096, 65536);
+
+        assertThat(result.invoked()).isTrue();
+        assertThat(transport.request.at("/analysisConfiguration/intradayCandleMinutes").asInt()).isEqualTo(3);
+        assertThat(transport.request.at("/stockCandidates/0/evidence/marketData/0/payload/bar_interval").asText())
+                .isEqualTo("3M");
+        assertThat(result.analysis().at("/stockAnalyses/0/recommendation/action").asText()).isEqualTo("BUY");
+    }
+
+    @Test
+    void anAfternoonBuyRequiresCompletedFiveMinuteEvidence() throws Exception {
+        var interval = StageOneIntelligenceEvidenceCollector.IntradayInterval.at(
+                Instant.parse("2026-12-03T06:00:01Z"));
+        var evidence = evidence();
+        var payload = (ObjectNode) evidence.at("/stocks/0/evidence_by_domain/MARKET_DATA/0/payload");
+        var transport = new FixtureTransport();
+        transport.validRewardRisk = true;
+
+        var result = command.analyze(screen(), evidence, Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536, new AnalysisRunDiagnostics(), null, cutoff, interval);
+        assertThat(transport.request.at("/analysisConfiguration/intradayCandleMinutes").asInt()).isEqualTo(5);
+        assertThat(result.analysis().at("/stockAnalyses/0/recommendation/action").asText()).isEqualTo("INSUFFICIENT_DATA");
+
+        payload.put("bar_interval", "5M").put("completed_bars", 0);
+        result = command.analyze(screen(), evidence, Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536, new AnalysisRunDiagnostics(), null, cutoff, interval);
+        assertThat(result.analysis().at("/stockAnalyses/0/recommendation/action").asText()).isEqualTo("INSUFFICIENT_DATA");
+
+        payload.put("completed_bars", 1);
+        result = command.analyze(screen(), evidence, Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536, new AnalysisRunDiagnostics(), null, cutoff, interval);
+        assertThat(result.analysis().at("/stockAnalyses/0/recommendation/action").asText()).isEqualTo("BUY");
+    }
+
+    @Test
     void anotherStrategyCanSupplyAnEntryWhenSupportResistanceIsUnconfirmed() throws Exception {
         for (String action : List.of("BUY", "CONDITIONAL_BUY")) {
             var transport = new FixtureTransport();
@@ -602,7 +641,9 @@ class LevelOneCommandTest {
         var domains = root.putArray("stocks").addObject().put("symbol", "DEMO").putObject("evidence_by_domain");
         domains.putArray("MARKET_DATA").addObject().put("source", "FYERS").put("status", "SUCCESS")
                 .put("fetched_at", cutoff.toString()).put("detail", "")
-                .putObject("payload").put("observedAt", cutoff.toString()).put("completed_bars", 30);
+                .putObject("payload").put("observedAt", cutoff.toString()).put("completed_bars", 1)
+                .put("bar_interval", "3M").putArray("bars").addArray()
+                .add(cutoff.minusSeconds(180).toString()).add(100).add(102).add(99).add(101).add(1000);
         domains.putArray("HISTORICAL_AND_PREDICTIVE").addObject().put("source", "FYERS").put("status", "SUCCESS")
                 .put("fetched_at", cutoff.toString()).put("detail", "")
                 .putObject("payload").put("observedAt", cutoff.toString()).put("completed_bars", 30);

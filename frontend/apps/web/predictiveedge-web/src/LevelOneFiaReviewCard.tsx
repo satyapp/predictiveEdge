@@ -18,9 +18,9 @@ export type LegacyLevelOneFiaReview = LevelOneFiaMetadata & {
 export function levelOneFiaPrompt({ symbol, date }: Selection) {
   return [
     `Provide stock research for NSE:${symbol}-EQ for ${date} (India time).`,
-    'Use only available data for this stock. Give the as-of date and timeframe for every figure and India time for intraday timestamps when available. Do not guess or substitute another timeframe.',
+    'Use only available data for this stock. Give the as-of date and timeframe for every figure and India time for intraday timestamps when available. Do not guess a figure or its timeframe.',
     'Snapshot: Last traded price and timestamp, plus 1-day and 1-week price change, period high and period low.',
-    'Technicals: Use the 5-minute timeframe where available. Give the bullish and bearish counts separately for oscillators and moving averages, and RSI, MACD, EMA and SMA with the displayed periods. Give Classic pivot P and R1–R5 / S1–S5, stating the pivot period when known. Mark incomplete readings.',
+    'Technicals: Prefer the 3-minute timeframe through 11:30 AM IST and the 5-minute timeframe after that. If the preferred timeframe is unavailable, give the displayed timeframe and label it explicitly. Give the bullish and bearish counts separately for oscillators and moving averages, and RSI, MACD, EMA and SMA with the displayed periods. Give Classic pivot P and R1–R5 / S1–S5, stating the pivot period when known. Mark incomplete readings.',
     'For the other sections, summarize available facts, including reporting periods and dated catalysts. State any missing or uncertain information. Keep each section concise.',
     `Answer in plain text using these headings in order: ${sections.join(', ')}.`,
   ].join('\n\n');

@@ -2,7 +2,7 @@
 
 PredictiveEdge supports independent providers and models for the two analysis levels.
 
-- Level 1 performs the existing market-screen interpretation and produces the immutable golden copy.
+- Level 1 uses three-minute candles for requests through 11:30 AM IST inclusive, then five-minute candles. A historical file run uses its analysis cutoff to choose the interval. The golden copy records which interval was used.
 - Level 2 is optional and reviews a stored Level-1 golden copy. It receives no broker or market-data connector.
 
 Configure the application with:

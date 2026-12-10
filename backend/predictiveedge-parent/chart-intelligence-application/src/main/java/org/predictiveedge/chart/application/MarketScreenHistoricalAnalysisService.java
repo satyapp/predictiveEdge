@@ -152,8 +152,7 @@ public final class MarketScreenHistoricalAnalysisService {
         }
     }
     /**
-     * {@code candles} is the history this analysis loaded for the instrument. The evidence collector reuses it, so
-     * no second history call is made. It is left out of the API response, which would otherwise carry every candle.
+     * {@code candles} is the five-minute history used by the rule-based screener. The API response omits the raw candles.
      */
     public record InstrumentAnalysis(String providerInstrumentId, int historicalBars,
             MarketScreenObservation observation, org.predictiveedge.chart.domain.MarketScreenTechnicalAssessment assessment,

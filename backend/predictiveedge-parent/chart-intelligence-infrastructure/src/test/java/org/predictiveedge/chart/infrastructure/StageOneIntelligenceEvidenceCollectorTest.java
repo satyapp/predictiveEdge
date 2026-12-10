@@ -11,10 +11,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.math.BigDecimal;
 import java.util.EnumMap;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -22,15 +25,22 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.predictiveedge.broker.domain.Candle;
+import org.predictiveedge.broker.domain.CandleInterval;
 import org.predictiveedge.broker.domain.Instrument;
+import org.predictiveedge.broker.domain.LiveMarketDataInstrument;
+import org.predictiveedge.broker.domain.MarketDataInstrumentKind;
+import org.predictiveedge.broker.spi.BrokerContext;
 import org.predictiveedge.chart.application.SearchEvidenceCategory;
 import org.predictiveedge.chart.application.StageOneActivityStore;
 import org.predictiveedge.chart.application.StageOneActivityStore.StageOneAnalysisInput;
+import org.predictiveedge.chart.infrastructure.StageOneIntelligenceEvidenceCollector.IntradayInterval;
 import org.predictiveedge.decision.domain.DecisionResourceType;
 import org.predictiveedge.intelligence.connector.EvidenceDomain;
+import org.predictiveedge.intelligence.connector.CompositeIntelligenceDataConnector;
 import org.predictiveedge.intelligence.connector.EvidenceFetchStatus;
 import org.predictiveedge.intelligence.connector.EvidenceQuery;
 import org.predictiveedge.intelligence.connector.EvidenceSource;
+import org.predictiveedge.intelligence.connector.HistoricalCandleEvidenceConnector;
 import org.predictiveedge.intelligence.connector.IntelligenceDataConnector;
 import org.predictiveedge.intelligence.connector.ProviderEvidence;
 import org.predictiveedge.intelligence.connector.ResourceEvidenceBundle;
@@ -197,52 +207,42 @@ class StageOneIntelligenceEvidenceCollectorTest {
     }
 
     @Test
-    void reusesTodaysBarsTheAnalysisLoadedForMarketDataWithoutCallingAnySource() {
-        var connector = new RecordingConnector(0);
-        var json = new ObjectMapper().registerModule(new JavaTimeModule());
-        var bar = new Candle(new Instrument("NSE", "INFY"), Instant.parse("2026-11-14T05:50:00Z"),
-                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 10L, null);
-        var unfinished = new Candle(bar.instrument(), CUTOFF.minusSeconds(60),
-                bar.open(), bar.high(), bar.low(), bar.close(), bar.volume(), null);
-
-        var result = new StageOneIntelligenceEvidenceCollector(connector, json)
-                .collect(List.of("INFY", "TCS"), CUTOFF, null, new InMemoryEvidenceStage(),
-                        Map.of("INFY", List.of(bar, unfinished)));
-
-        assertThat(connector.calls).doesNotContainKeys("INFY:MARKET_DATA");
-        assertThat(connector.calls).containsKeys("TCS:MARKET_DATA", "INFY:HISTORICAL_AND_PREDICTIVE");
-        JsonNode market = result.at("/stocks/0/evidence_by_domain/MARKET_DATA");
-        assertThat(market.get(0).path("source").asText()).isEqualTo("FYERS");
-        assertThat(market.get(0).path("status").asText()).isEqualTo("SUCCESS");
-        assertThat(market.get(0).at("/payload/bar_interval").asText()).isEqualTo("5M");
-        assertThat(market.get(0).at("/payload/bars")).hasSize(1);
-        assertThat(market.get(0).at("/payload/observedAt").asText()).isEqualTo("2026-11-14T05:55:00Z");
-        assertThat(market.findValuesAsText("status").subList(1, market.size())).containsOnly("SKIPPED");
-    }
-
-    @Test
-    void passesThroughAllSameDayLiveCandleDetailsIncludingTheOpenBar() {
-        var connector = new RecordingConnector(0);
-        var collector = new StageOneIntelligenceEvidenceCollector(connector, new ObjectMapper());
+    void choosesTheBrokerIntervalAtRequestTimeEvenWhenCollectionCrossesTheSwitch() {
+        Instant cutoff = CUTOFF.plusSeconds(60);
         var instrument = new Instrument("NSE", "INFY");
         var priorDay = new Candle(instrument, CUTOFF.minusSeconds(86_400),
                 BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 70L, null);
-        var closed = new Candle(instrument, CUTOFF.minusSeconds(300),
-                BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 100L, null);
-        var open = new Candle(instrument, CUTOFF.minusSeconds(60),
+        var open = new Candle(instrument, CUTOFF,
                 BigDecimal.valueOf(10), BigDecimal.valueOf(15), BigDecimal.valueOf(9), BigDecimal.valueOf(12),
                 50L, null);
+        var broker = BrokerContext.withoutCredentials(UUID.randomUUID(), "test-broker");
 
-        var result = collector.collect(List.of("INFY"), CUTOFF, null, new InMemoryEvidenceStage(),
-                Map.of("INFY", List.of(priorDay, closed, open)), true);
+        for (Instant requestedAt : List.of(CUTOFF.minusSeconds(1), CUTOFF, CUTOFF.plusNanos(1))) {
+            boolean afternoon = requestedAt.isAfter(CUTOFF);
+            var closed = new Candle(instrument, CUTOFF.minusSeconds(afternoon ? 300 : 180),
+                    BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 100L, null);
+            var source = new HistoricalCandleEvidenceConnector(EvidenceSource.FYERS, Set.of(EvidenceDomain.MARKET_DATA),
+                    (context, request) -> {
+                        assertThat(request.interval()).isEqualTo(afternoon ? CandleInterval.FIVE_MINUTES : CandleInterval.THREE_MINUTES);
+                        assertThat(request.from()).isEqualTo(Instant.parse("2026-11-14T03:45:00Z"));
+                        return List.of(priorDay, closed, open);
+                    });
+            var connector = new CompositeIntelligenceDataConnector(List.of(source),
+                    Clock.fixed(cutoff.plusSeconds(300), ZoneOffset.UTC));
+            var collector = new StageOneIntelligenceEvidenceCollector(connector, new ObjectMapper(),
+                    (context, values) -> List.of(new LiveMarketDataInstrument(instrument, "NSE:INFY-EQ", MarketDataInstrumentKind.EQUITY)));
 
-        var market = result.at("/stocks/0/evidence_by_domain/MARKET_DATA/0/payload");
-        assertThat(market.path("bar_status_reference").asText()).isEqualTo(CUTOFF.toString());
-        assertThat(market.path("completed_bars").asInt()).isEqualTo(1);
-        assertThat(market.path("bars")).hasSize(2);
-        assertThat(market.at("/bars/1").toString())
-                .isEqualTo("[\"" + open.timestamp() + "\",10,15,9,12,50]");
-        assertThat(connector.calls).doesNotContainKeys("INFY:MARKET_DATA");
+            for (boolean realtime : List.of(false, true)) {
+                var result = collector.collect(List.of("INFY"), cutoff, broker, new InMemoryEvidenceStage(),
+                        realtime, IntradayInterval.at(requestedAt));
+                var market = result.at("/stocks/0/evidence_by_domain/MARKET_DATA/0/payload");
+                assertThat(market.path("bar_interval").asText()).isEqualTo(afternoon ? "5M" : "3M");
+                assertThat(market.path("bar_status_reference").asText()).isEqualTo(cutoff.toString());
+                assertThat(market.path("observedAt").asText()).isEqualTo(CUTOFF.toString());
+                assertThat(market.path("completed_bars").asInt()).isEqualTo(1);
+                assertThat(market.path("bars")).hasSize(realtime ? 2 : 1);
+            }
+        }
     }
 
     /** Writes nothing useful and returns a fixed row, so the test can tell whether collation reads the stage. */

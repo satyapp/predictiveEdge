@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -11,7 +12,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import org.predictiveedge.broker.domain.Candle;
 import org.predictiveedge.broker.spi.BrokerContext;
 import org.predictiveedge.chart.application.FiaReviewEvidence;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
@@ -23,6 +23,7 @@ import org.predictiveedge.chart.application.StageOneAiResult;
 import org.predictiveedge.chart.application.StockAnalysisViews;
 import org.predictiveedge.chart.domain.IntradaySetupAction;
 import org.predictiveedge.chart.domain.MarketScreenType;
+import org.predictiveedge.chart.infrastructure.StageOneIntelligenceEvidenceCollector.IntradayInterval;
 
 /** Provider-neutral Stage-1 interpretation of deterministic Top Gainer/Loser historical evidence. */
 public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOllamaAnalysisPort {
@@ -74,7 +75,15 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
     public StageOneAiResult analyze(UUID userId, String brokerAccountId,
             MarketScreenHistoricalAnalysisService.Result result, ScreenerRunRecorder.ScreenerRun run,
             long marketPreparationMillis, FiaReviewEvidence fiaReview) {
+        return analyze(userId, brokerAccountId, result, run, marketPreparationMillis, fiaReview, result.analysisCutoff());
+    }
+
+    @Override
+    public StageOneAiResult analyze(UUID userId, String brokerAccountId,
+            MarketScreenHistoricalAnalysisService.Result result, ScreenerRunRecorder.ScreenerRun run,
+            long marketPreparationMillis, FiaReviewEvidence fiaReview, Instant analysisRequestedAt) {
         var diagnostics = new AnalysisRunDiagnostics();
+        var interval = IntradayInterval.at(analysisRequestedAt);
         diagnostics.duration("marketPreparation", marketPreparationMillis);
         long evidenceStarted = System.nanoTime();
         BrokerContext brokerContext = BrokerContext.withoutCredentials(userId, brokerAccountId);
@@ -85,11 +94,6 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
         // A saved search gives each selected stock its pre-open row for the trading day as pre-open evidence.
         StageOneIntelligenceEvidenceCollector collector = saved == null ? intelligence
                 : intelligence.withPreOpenRows(store, userId, run.searchId());
-        // Each analysed stock's FYERS candles, already loaded for the analysis. Today's bars among them go to the model
-        // as raw market data, so no extra FYERS call is made.
-        Map<String, List<Candle>> analysedCandles = new LinkedHashMap<>();
-        result.analyses().forEach(value -> analysedCandles.put(
-                value.observation().symbol().trim().toUpperCase(Locale.ROOT), value.candles()));
         Map<String, String> expected = new LinkedHashMap<>();
         result.ranking().candidates().forEach(value -> expected.put(value.symbol(), "INSUFFICIENT_EVIDENCE"));
         result.analyses().forEach(value -> expected.put(value.assessment().symbol(), stance(value.assessment().action())));
@@ -97,7 +101,7 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
             ObjectNode evidence = null;
             try {
                 evidence = collector.collect(result.ranking().candidates().stream().map(value -> value.symbol()).toList(),
-                        result.analysisCutoff(), brokerContext, stage, analysedCandles, run != null);
+                        result.analysisCutoff(), brokerContext, stage, run != null, interval);
             } catch (IllegalStateException failure) {
                 if (!liveRun(result, run)) throw failure;
                 diagnostics.fail(StockAnalysisViews.FailureStage.EVIDENCE, "EVIDENCE_COLLECTION_FAILED",
@@ -106,7 +110,7 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
                 diagnostics.elapsed("evidenceCollection", evidenceStarted);
             }
             var outcome = evidence == null ? fallback(result, expected)
-                    : runCommand(result, evidence, expected, run, diagnostics, fiaReview);
+                    : runCommand(result, evidence, expected, run, diagnostics, fiaReview, interval);
             var cautions = new ArrayList<String>();
             outcome.analysis().path("warnings").forEach(warning -> cautions.add(warning.asText()));
             var candidates = new ArrayList<PreOpenOllamaAnalysis.CandidateInterpretation>();
@@ -139,11 +143,11 @@ public final class OllamaMarketScreenAnalysisAdapter implements MarketScreenOlla
 
     private LevelOneCommand.Result runCommand(MarketScreenHistoricalAnalysisService.Result result,
             ObjectNode evidence, Map<String, String> expected, ScreenerRunRecorder.ScreenerRun run,
-            AnalysisRunDiagnostics diagnostics, FiaReviewEvidence fiaReview)
+            AnalysisRunDiagnostics diagnostics, FiaReviewEvidence fiaReview, IntradayInterval interval)
             throws com.fasterxml.jackson.core.JsonProcessingException {
         try {
             return command.analyze(result, evidence, expected, run != null, transport, model,
-                    outputTokens, contextTokens, diagnostics, fiaReview, clock.instant());
+                    outputTokens, contextTokens, diagnostics, fiaReview, clock.instant(), interval);
         } catch (IllegalStateException | com.fasterxml.jackson.core.JsonProcessingException failure) {
             if (!liveRun(result, run)) throw failure;
             if (!diagnostics.hasFailure()) diagnostics.fail(StockAnalysisViews.FailureStage.REQUEST,

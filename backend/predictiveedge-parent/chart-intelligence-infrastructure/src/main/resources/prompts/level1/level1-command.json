@@ -20,7 +20,7 @@
       {
         "strategyId": "OPENING_RANGE_BREAKOUT",
         "priority": 4,
-        "instructions": "Build the opening range from completed five-minute bars starting at the 09:15 IST open for openingRangeMinutes. Check for a completed close beyond the range with volume confirmation and identify what would invalidate the break. Without a complete opening range, this strategy is unconfirmed."
+        "instructions": "Build the opening range from completed bars of the configured intraday interval starting at the 09:15 IST open for openingRangeMinutes. Check for a completed close beyond the range with volume confirmation and identify what would invalidate the break. Without a complete opening range, this strategy is unconfirmed."
       }
     ],
     "preferMultipleIndependentConfirmations": true,

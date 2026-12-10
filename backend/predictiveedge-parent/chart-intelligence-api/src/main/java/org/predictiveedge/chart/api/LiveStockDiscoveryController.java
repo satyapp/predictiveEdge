@@ -61,6 +61,7 @@ public class LiveStockDiscoveryController {
     public Response analyze(@AuthenticationPrincipal AuthenticatedIdentity identity,
             @Valid @RequestBody Request request) {
         long started = System.nanoTime();
+        var analysisCommand = command(identity, request);
         String category = request.screenerCategory().isBlank() ? request.screenType().name() : request.screenerCategory();
         String symbol = LevelOneFiaReviewController.normalizedSymbol(request.selectedSymbol());
         FiaReviewEvidence fiaReview = request.screenType() == MarketScreenType.INTRADAY_OPPORTUNITY
@@ -72,10 +73,11 @@ public class LiveStockDiscoveryController {
                 && (fiaReview == null || fiaReview.review().fiaResponse().isBlank())) {
             throw new IllegalArgumentException("Save the FIA review for this stock before running Level 1.");
         }
-        var live = service.analyze(command(identity, request));
+        var live = service.analyze(analysisCommand);
         var run = record(identity, request, live.dataCopy());
         var stageOne = ollama.analyze(identity.user().id(), request.brokerAccountId(), live.deterministic(), run,
-                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), fiaReview);
+                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), fiaReview,
+                analysisCommand.analysisCutoff());
         UUID historyRunId = UUID.randomUUID();
         var response = new Response("PRELIMINARY_NOT_FINAL", live.dataCopy(), live.deterministic(),
                 stageOne.analysis(), stageOne.goldenCopy(), run.searchId(), historyRunId);

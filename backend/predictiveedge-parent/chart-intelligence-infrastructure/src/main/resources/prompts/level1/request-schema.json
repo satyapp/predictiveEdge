@@ -41,7 +41,12 @@
         },
         "analysisCutoffTime": {
           "type": "string",
-          "description": "Run start and session reference. It bounds point-in-time FILE observations. REALTIME can include all returned same-date candle details, including an in-progress candle."
+          "description": "Run start and session reference. Candle evidence is bounded by this cutoff. REALTIME can also include an in-progress candle at the cutoff, for provisional context only."
+        },
+        "intradayCandleMinutes": {
+          "type": "integer",
+          "enum": [3, 5],
+          "description": "Level 1 candle interval. Use this interval for intraday trend, strategy confirmation and entry conditions."
         },
         "openingRangeMinutes": {
           "type": "integer",
