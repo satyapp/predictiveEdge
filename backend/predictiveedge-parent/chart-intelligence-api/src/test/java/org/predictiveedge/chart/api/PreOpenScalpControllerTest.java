@@ -50,7 +50,7 @@ class PreOpenScalpControllerTest {
         verify(store).append(saved.capture());
         assertThat(saved.getValue().runId()).isEqualTo(runId);
         when(store.findById(user, runId)).thenReturn(Optional.of(saved.getValue()));
-        var levelTwo = new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test", "09:15", "10:00", null);
+        var levelTwo = new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test", "09:15", "09:45", null);
         when(service.runLevelTwo(eq(user), eq("account"), any(), any())).thenReturn(levelTwo);
 
         var response = controller.levelTwo(identity, runId,
@@ -78,7 +78,7 @@ class PreOpenScalpControllerTest {
         UUID runId = UUID.randomUUID();
         restoring(runId, saved(LEVEL_TWO, oneStock(runId, "INFY", 2)), saved(LEVEL_TWO, Map.of("levelOneRunId", runId,
                 "run", Map.of("tradingDate", TODAY, "generatedAt", Instant.EPOCH, "model", "openrouter:test",
-                        "windowStart", "09:15", "windowEnd", "10:00", "failures", List.of(),
+                        "windowStart", "09:15", "windowEnd", "09:45", "failures", List.of(),
                         "plans", List.of(plan("INFY", 1), plan("TCS", 1))))));
 
         assertThat(controller.latest(identity).getBody().plans())
@@ -108,7 +108,7 @@ class PreOpenScalpControllerTest {
 
     private static LevelTwoResponse oneStock(UUID runId, String symbol, int rank) {
         return new LevelTwoResponse(runId, new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test",
-                "09:15", "10:00", plan(symbol, rank)));
+                "09:15", "09:45", plan(symbol, rank)));
     }
 
     private static PreOpenScalp.ScalpPlan plan(String symbol, int rank) {

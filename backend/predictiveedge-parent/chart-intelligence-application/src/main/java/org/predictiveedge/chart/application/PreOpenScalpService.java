@@ -44,7 +44,7 @@ import org.predictiveedge.chart.application.PreOpenScalp.StockContext;
 
 /**
  * Finds Nifty 500 pre-open movers and runs both AI levels. Level 1 selects and ranks the movers. Level 2 plans a
- * 9:15 to 10:00 AM scalp for a stock the user picks, from earlier sessions only.
+ * 9:15 to 9:45 AM scalp for a stock the user picks, from earlier sessions only.
  */
 public final class PreOpenScalpService {
     static final int SELECTED_STOCKS = 20;
@@ -53,7 +53,7 @@ public final class PreOpenScalpService {
     private static final LocalTime PRE_OPEN_START = LocalTime.of(9, 0);
     private static final LocalTime ORDER_ENTRY_CLOSE = LocalTime.of(9, 8);
     private static final LocalTime WINDOW_START = LocalTime.of(9, 15);
-    private static final LocalTime WINDOW_END = LocalTime.of(10, 0);
+    private static final LocalTime WINDOW_END = LocalTime.of(9, 45);
     private static final LocalTime SESSION_CLOSE = LocalTime.of(15, 30);
     /** Enough calendar days for about ten sessions around weekends and holidays. */
     private static final int HISTORY_DAYS = 16;
@@ -133,7 +133,7 @@ public final class PreOpenScalpService {
         if (sessionOpen)
             warnings.add("Auction volume is unavailable after 9:15 AM IST, so Level 1 ranked the stocks on price only.");
         if (phase == Phase.REVIEW_ONLY)
-            warnings.add("The 9:15 to 10:00 AM window is over. Use this run for review only.");
+            warnings.add("The 9:15 to 9:45 AM window is over. Use this run for review only.");
         return new LevelOneRun(tradingDate, pricedAt, phase, levelOne.model(), symbols.size(), priced.size(),
                 selected, warnings);
     }

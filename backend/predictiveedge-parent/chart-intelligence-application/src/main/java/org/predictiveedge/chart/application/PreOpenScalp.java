@@ -15,7 +15,7 @@ public final class PreOpenScalp {
 
     public enum Conviction { LOW, MEDIUM, HIGH }
 
-    /** When the prices were read, relative to the 9:15 to 10:00 AM scalping window. */
+    /** When the prices were read, relative to the 9:15 to 9:45 AM scalping window. */
     public enum Phase {
         /** Orders are still being collected, so the price can change. */
         INDICATIVE,

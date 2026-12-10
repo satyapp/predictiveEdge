@@ -24,7 +24,7 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
     private static final String SYSTEM = """
             You are PredictiveEdge's Level 1 pre-open analyst for NSE stocks. You receive the largest pre-open gainers
             and losers of the Nifty 500. From each list select the strongest candidates for an intraday scalp between
-            9:15 and 10:00 AM IST, and leave out the weakest.
+            9:15 and 9:45 AM IST, and leave out the weakest.
 
             Compare the rows with each other before you choose. The rows are sorted by size of move, which is not the
             order of quality:

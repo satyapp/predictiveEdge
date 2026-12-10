@@ -102,7 +102,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   const fromEarlierScan = results.some((result) => result.levelOneRunId !== levelOne?.runId);
 
   return <section className="intraday-engine">
-    <div className="intraday-title"><div><p className="eyebrow">NIFTY 500 · PRE-OPEN RESEARCH</p><h2>Intraday Screener</h2><p>Find the top pre-open gainers and losers, then plan scalps for the first 45 minutes of trading.</p></div><span>RESEARCH · NO AUTO-EXECUTION</span></div>
+    <div className="intraday-title"><div><p className="eyebrow">NIFTY 500 · PRE-OPEN RESEARCH</p><h2>Intraday Screener</h2><p>Find the top pre-open gainers and losers, then plan scalps for the first 30 minutes of trading.</p></div><span>RESEARCH · NO AUTO-EXECUTION</span></div>
 
     {notice && <p className="engine-note" role="status">{notice}</p>}
 
@@ -144,7 +144,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     </section>
 
     <section className="consolidated-panel" aria-busy={running === 'LEVEL_TWO'}>
-      <div className="section-heading"><div><p className="eyebrow">STEP 3 · LEVEL 2 ANALYSIS</p><h3>Scalping plans · 9:15 to 10:00 AM</h3><p>{latest
+      <div className="section-heading"><div><p className="eyebrow">STEP 3 · LEVEL 2 ANALYSIS</p><h3>Scalping plans · 9:15 to 9:45 AM</h3><p>{latest
         ? `${trades} of ${scalps.length} stocks have a trade plan. Last result at ${istTime(latest.generatedAt)} IST. ${latest.model}`
         : 'The Haiku 5.5 agent plans each scalp from the previous day’s five-minute candles and recent daily prices.'}</p></div><span>HAIKU 5.5</span></div>
       {queue.length > 0 && <p className="level-two-queue" role="status"><b>Analysing {queue[0]}</b>{queue.length > 1 && <span>Waiting: {queue.slice(1).join(', ')}</span>}</p>}
@@ -161,6 +161,6 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
         </article>)}</div>}
     </section>
 
-    <div className="freshness-rule">ⓘ These plans are AI research, not trading instructions. Scores and conviction are not probabilities of profit. Check the live price before you act, and close any scalp by 10:00 AM.</div>
+    <div className="freshness-rule">ⓘ These plans are AI research, not trading instructions. Scores and conviction are not probabilities of profit. Check the live price before you act, and close any scalp by 9:45 AM.</div>
   </section>;
 }

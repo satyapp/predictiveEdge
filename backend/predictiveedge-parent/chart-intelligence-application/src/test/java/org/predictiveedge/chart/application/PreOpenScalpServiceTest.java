@@ -93,8 +93,8 @@ class PreOpenScalpServiceTest {
         assertThat(sessionOpen).isFalse();
         assertThat(service("09:20").runLevelOne(USER).phase()).isEqualTo(Phase.WINDOW_OPEN);
         assertThat(sessionOpen).isTrue();
-        assertThat(service("09:59").runLevelOne(USER).phase()).isEqualTo(Phase.WINDOW_OPEN);
-        assertThat(service("10:00").runLevelOne(USER).phase()).isEqualTo(Phase.REVIEW_ONLY);
+        assertThat(service("09:44").runLevelOne(USER).phase()).isEqualTo(Phase.WINDOW_OPEN);
+        assertThat(service("09:45").runLevelOne(USER).phase()).isEqualTo(Phase.REVIEW_ONLY);
     }
 
     @Test
