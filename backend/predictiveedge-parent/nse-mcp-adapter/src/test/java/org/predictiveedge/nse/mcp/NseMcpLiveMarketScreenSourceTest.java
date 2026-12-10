@@ -13,6 +13,7 @@ import java.time.ZoneOffset;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.predictiveedge.chart.domain.MarketScreenType;
 
@@ -23,7 +24,7 @@ class NseMcpLiveMarketScreenSourceTest {
         operations.put(NseMcpServer.BHAVCOPY, new StubOperations());
         operations.put(NseMcpServer.CM_MARKET, new StubOperations());
         var source = new NseMcpLiveMarketScreenSource(new NseMcpGateway(operations), new ObjectMapper(),
-                Clock.fixed(Instant.parse("2026-11-13T10:01:00Z"), ZoneOffset.UTC));
+                Clock.fixed(Instant.parse("2026-11-13T10:01:00Z"), ZoneOffset.UTC), Set::of);
 
         var copy = source.fetch(MarketScreenType.TOP_GAINERS, 10);
 
@@ -42,7 +43,7 @@ class NseMcpLiveMarketScreenSourceTest {
         operations.put(NseMcpServer.BHAVCOPY, new StubOperations());
         operations.put(NseMcpServer.CM_MARKET, new StubOperations());
         var source = new NseMcpLiveMarketScreenSource(new NseMcpGateway(operations), new ObjectMapper(),
-                Clock.systemUTC());
+                Clock.systemUTC(), Set::of);
 
         assertThat(source.capabilities()).filteredOn(value -> value.screenType() == MarketScreenType.TOP_GAINERS)
                 .allMatch(value -> value.available());
@@ -58,7 +59,7 @@ class NseMcpLiveMarketScreenSourceTest {
         operations.put(NseMcpServer.BHAVCOPY, new StubOperations(false));
         operations.put(NseMcpServer.CM_MARKET, new StubOperations(false));
         var source = new NseMcpLiveMarketScreenSource(new NseMcpGateway(operations), new ObjectMapper(),
-                Clock.systemUTC());
+                Clock.systemUTC(), Set::of);
 
         assertThat(source.capabilities()).filteredOn(value -> value.screenType() == MarketScreenType.TOP_GAINERS)
                 .allMatch(value -> !value.available() && value.detail().contains("last crawled: never"));

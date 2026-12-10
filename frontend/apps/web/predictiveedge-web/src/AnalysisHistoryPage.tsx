@@ -55,7 +55,7 @@ export function AnalysisHistoryPage({ accessToken }: { accessToken: string }) {
             <h4>{label}</h4>
             <ul>{entries.map(run => <li key={run.runId}><button type="button" className="aw-secondary"
               onClick={() => setRunId(run.runId)} aria-pressed={runId === run.runId}>
-              {run.resultKind === 'LEVEL_TWO' ? 'Level 2' : run.resultKind === 'LEVEL_ONE_FIA' ? 'Level 1 FIA' : 'Level 1'} · {run.candidateCount} stocks · {
+              {run.resultKind === 'LEVEL_TWO' || run.resultKind === 'PRE_OPEN_SCALP_LEVEL_TWO' ? 'Level 2' : run.resultKind === 'LEVEL_ONE_FIA' ? 'Level 1 FIA' : 'Level 1'} · {run.candidateCount} stocks · {
                 new Date(run.createdAt).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' })} IST
             </button></li>)}</ul>
           </div>)}

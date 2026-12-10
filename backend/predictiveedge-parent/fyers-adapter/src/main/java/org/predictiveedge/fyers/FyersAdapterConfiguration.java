@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.Optional;
 import org.predictiveedge.broker.connection.CredentialCipher;
 import org.predictiveedge.chart.application.LiveMarketScreenSource;
+import org.predictiveedge.chart.application.PreOpenQuoteSource;
 import org.predictiveedge.broker.spi.HistoricalMarketDataProvider;
 import org.predictiveedge.broker.spi.LiveMarketDataInstrumentResolver;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -46,6 +47,9 @@ public class FyersAdapterConfiguration {
     @Bean FyersMarketDepthEvidenceConnector fyersMarketDepthEvidenceConnector(FyersConnectionService connections,
             FyersHttpClient client) {
         return new FyersMarketDepthEvidenceConnector(connections, client);
+    }
+    @Bean PreOpenQuoteSource fyersPreOpenQuoteSource(FyersConnectionService connections, FyersHttpClient client) {
+        return new FyersPreOpenQuoteSource(connections::authorization, client);
     }
     @Bean @Primary LiveMarketScreenSource fyersLiveMarketScreenSource(FyersConnectionService connections,
             FyersHttpClient client, ObjectMapper json,

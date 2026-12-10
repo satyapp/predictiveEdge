@@ -1,0 +1,77 @@
+package org.predictiveedge.chart.api;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.predictiveedge.chart.application.AnalysisRunHistoryStore;
+import org.predictiveedge.chart.application.AnalysisRunHistoryStore.StoredAnalysisRun;
+import org.predictiveedge.chart.application.PreOpenScalp;
+import org.predictiveedge.chart.application.PreOpenScalp.LevelOneRun;
+import org.predictiveedge.chart.application.PreOpenScalpService;
+import org.predictiveedge.identity.application.IdentityService.AuthenticatedIdentity;
+
+class PreOpenScalpControllerTest {
+    private static final LocalDate TODAY = LocalDate.of(2026, 12, 10);
+    private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+    private final PreOpenScalpService service = mock(PreOpenScalpService.class);
+    private final AnalysisRunHistoryStore store = mock(AnalysisRunHistoryStore.class);
+    private final AuthenticatedIdentity identity = mock(AuthenticatedIdentity.class, RETURNS_DEEP_STUBS);
+    private final UUID user = UUID.randomUUID();
+    private final PreOpenScalpController controller =
+            new PreOpenScalpController(service, new AnalysisRunRecorder(store, json), json);
+
+    @Test
+    void levelTwoUsesTheLevelOneRunSavedForTheSameUser() {
+        when(identity.user().id()).thenReturn(user);
+        LevelOneRun levelOne = levelOne();
+        when(service.runLevelOne(user)).thenReturn(levelOne);
+        UUID runId = controller.levelOne(identity).runId();
+        var saved = ArgumentCaptor.forClass(StoredAnalysisRun.class);
+        verify(store).append(saved.capture());
+        assertThat(saved.getValue().runId()).isEqualTo(runId);
+        when(store.findById(user, runId)).thenReturn(Optional.of(saved.getValue()));
+        var levelTwo = new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test", "09:15", "09:45",
+                List.of(), List.of());
+        when(service.runLevelTwo(eq(user), eq("account"), any())).thenReturn(levelTwo);
+
+        var response = controller.levelTwo(identity, runId, new PreOpenScalpController.LevelTwoRequest("account"));
+
+        assertThat(response.levelOneRunId()).isEqualTo(runId);
+        verify(service).runLevelTwo(user, "account", levelOne);
+    }
+
+    @Test
+    void refusesAnotherKindOfSavedRun() {
+        when(identity.user().id()).thenReturn(user);
+        UUID runId = UUID.randomUUID();
+        when(store.findById(user, runId)).thenReturn(Optional.of(new StoredAnalysisRun(runId, user, "Top Gainers",
+                "MARKET_SCREEN_FULL", "file", "0".repeat(64), TODAY, 1, "model", Instant.EPOCH, "{}")));
+        assertThatThrownBy(() -> controller.levelTwo(identity, runId,
+                new PreOpenScalpController.LevelTwoRequest("account"))).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(service);
+    }
+
+    private static LevelOneRun levelOne() {
+        var mover = new PreOpenScalp.Mover("INFY", PreOpenScalp.Side.GAINER, new BigDecimal("100"),
+                new BigDecimal("105"), new BigDecimal("5"), 100L, null, null);
+        return new LevelOneRun(TODAY, Instant.parse("2026-12-10T03:40:00Z"), PreOpenScalp.Phase.FINAL, "ollama:test",
+                500, 498, List.of(new PreOpenScalp.SelectedStock(1, mover, PreOpenScalp.Direction.LONG, 80, "Gap")),
+                List.of());
+    }
+}

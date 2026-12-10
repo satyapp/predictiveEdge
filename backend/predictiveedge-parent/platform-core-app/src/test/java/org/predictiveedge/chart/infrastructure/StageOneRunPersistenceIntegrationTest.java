@@ -2,7 +2,6 @@ package org.predictiveedge.chart.infrastructure;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManagerFactory;
@@ -36,50 +35,33 @@ import org.predictiveedge.intelligence.connector.IntelligenceDataConnector;
 import org.predictiveedge.intelligence.connector.ProviderEvidence;
 import org.predictiveedge.intelligence.connector.ResourceEvidenceBundle;
 import org.predictiveedge.intelligence.connector.SourceRole;
+import org.predictiveedge.platform.persistence.TemporaryPostgresDatabase;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
 import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.containers.PostgreSQLContainer;
 
 /**
- * Runs one Stage-1 screener run through the real recorder, parallel collector, JPA store and PostgreSQL. The database
- * comes from {@code PREDICTIVEEDGE_TEST_JDBC_URL}, {@code PREDICTIVEEDGE_TEST_JDBC_USER} and
- * {@code PREDICTIVEEDGE_TEST_JDBC_PASSWORD} when set, so it runs on a local server without Docker. Otherwise it starts
- * a PostgreSQL container and is skipped when Docker is unavailable. Hibernate validates every mapping against V001 to
- * V021.
+ * Runs one Stage-1 screener run through the real recorder, parallel collector, JPA store and PostgreSQL. Hibernate
+ * validates every mapping against the migrated schema.
  */
 class StageOneRunPersistenceIntegrationTest {
     private static final Instant CUTOFF = Instant.parse("2026-11-25T04:10:00Z");
     private static final LocalDate TRADING_DATE = LocalDate.of(2026, 11, 25);
 
-    private static PostgreSQLContainer<?> container;
+    private static TemporaryPostgresDatabase database;
     private static EntityManagerFactory entityManagers;
     private static JdbcTemplate jdbc;
     private static StageOneActivityStore store;
 
     @BeforeAll
-    static void startDatabase() {
-        String url = System.getenv("PREDICTIVEEDGE_TEST_JDBC_URL");
-        String user;
-        String password;
-        if (url != null && !url.isBlank()) {
-            user = System.getenv("PREDICTIVEEDGE_TEST_JDBC_USER");
-            password = System.getenv("PREDICTIVEEDGE_TEST_JDBC_PASSWORD");
-        } else {
-            assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
-                    "Set PREDICTIVEEDGE_TEST_JDBC_URL or start Docker to run the Stage-1 persistence test");
-            container = new PostgreSQLContainer<>("postgres:16-alpine");
-            container.start();
-            url = container.getJdbcUrl();
-            user = container.getUsername();
-            password = container.getPassword();
-        }
-        Flyway.configure().dataSource(url, user, password).locations("classpath:db/migration").load().migrate();
+    static void startDatabase() throws Exception {
+        database = TemporaryPostgresDatabase.create();
+        Flyway.configure().dataSource(database.url(), database.user(), database.password())
+                .locations("classpath:db/migration").load().migrate();
 
-        var dataSource = new DriverManagerDataSource(url, user, password);
+        var dataSource = new DriverManagerDataSource(database.url(), database.user(), database.password());
         jdbc = new JdbcTemplate(dataSource);
         var factory = new LocalContainerEntityManagerFactoryBean();
         factory.setDataSource(dataSource);
@@ -93,9 +75,9 @@ class StageOneRunPersistenceIntegrationTest {
     }
 
     @AfterAll
-    static void stopDatabase() {
+    static void stopDatabase() throws Exception {
         if (entityManagers != null) entityManagers.close();
-        if (container != null) container.stop();
+        if (database != null) database.close();
     }
 
     @Test

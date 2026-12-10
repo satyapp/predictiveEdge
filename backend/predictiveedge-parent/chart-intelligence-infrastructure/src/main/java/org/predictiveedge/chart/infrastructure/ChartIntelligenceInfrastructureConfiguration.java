@@ -24,7 +24,12 @@ import org.predictiveedge.chart.application.PreOpenCandidateConfirmationService;
 import org.predictiveedge.chart.application.IntradayListRecorder;
 import org.predictiveedge.chart.application.ScreenerRunRecorder;
 import org.predictiveedge.chart.application.StageOneActivityStore;
+import org.predictiveedge.chart.application.Nifty500Universe;
 import org.predictiveedge.chart.application.PreOpenIntradayAnalysisService;
+import org.predictiveedge.chart.application.PreOpenLevelOnePort;
+import org.predictiveedge.chart.application.PreOpenLevelTwoPort;
+import org.predictiveedge.chart.application.PreOpenQuoteSource;
+import org.predictiveedge.chart.application.PreOpenScalpService;
 import org.predictiveedge.chart.domain.MarketScreenCandidateRanker;
 import org.predictiveedge.chart.domain.MarketScreenTechnicalAnalyzer;
 import org.predictiveedge.chart.domain.PreOpenIntradayAnalyzer;
@@ -229,6 +234,41 @@ public class ChartIntelligenceInfrastructureConfiguration {
         var transport = new OpenRouterStructuredChatCompletionTransport(json, http, endpoint, timeout,
                 apiKey, applicationUrl, applicationName, true);
         return new LevelOneModel(transport, model, outputTokens, contextTokens);
+    }
+
+    @Bean
+    PreOpenLevelOnePort preOpenLevelOne(ObjectMapper json,
+            @Value("${predictiveedge.ai.ollama.model:qwen3:8b}") String model,
+            @Value("${predictiveedge.ai.ollama.endpoint:http://localhost:11434/api/chat}") URI endpoint,
+            @Value("${predictiveedge.ai.ollama.timeout-seconds:360}") long timeoutSeconds,
+            @Value("${predictiveedge.ai.ollama.context-window-tokens:8192}") int contextTokens) {
+        return new OllamaPreOpenLevelOne(json, new OllamaStructuredChatCompletionTransport(json,
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), endpoint,
+                Duration.ofSeconds(timeoutSeconds), Math.min(contextTokens, OllamaPreOpenLevelOne.MAXIMUM_CONTEXT_TOKENS)), model);
+    }
+
+    @Bean
+    PreOpenLevelTwoPort preOpenLevelTwo(ObjectMapper json,
+            @Value("${predictiveedge.ai.openrouter.api-key:}") String apiKey,
+            @Value("${predictiveedge.ai.openrouter.pre-open-level-two-model:anthropic/claude-haiku-5.5}") String model,
+            @Value("${predictiveedge.ai.openrouter.endpoint:https://openrouter.ai/api/v1/chat/completions}") URI endpoint,
+            @Value("${predictiveedge.ai.openrouter.timeout-seconds:180}") long timeoutSeconds,
+            @Value("${predictiveedge.ai.openrouter.application-url:}") String applicationUrl,
+            @Value("${predictiveedge.ai.openrouter.application-name:PredictiveEdge}") String applicationName) {
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        return new OpenRouterPreOpenLevelTwo(json, () -> {
+            if (apiKey.isBlank()) throw new IllegalStateException("Set OPENROUTER_API_KEY to run Level 2.");
+            return new OpenRouterStructuredChatCompletionTransport(json, http, endpoint,
+                    Duration.ofSeconds(timeoutSeconds), apiKey, applicationUrl, applicationName, true);
+        }, model);
+    }
+
+    @Bean
+    PreOpenScalpService preOpenScalpService(Nifty500Universe universe, ObjectProvider<PreOpenQuoteSource> quotes,
+            FyersIntradayApprovals approvals, PreOpenLevelOnePort levelOne, PreOpenLevelTwoPort levelTwo,
+            LiveMarketDataInstrumentResolver instruments, HistoricalMarketDataProvider history) {
+        return new PreOpenScalpService(universe, quotes::getIfAvailable, approvals, levelOne, levelTwo,
+                instruments, history, Clock.systemUTC());
     }
 
     @Bean

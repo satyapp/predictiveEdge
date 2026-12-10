@@ -13,11 +13,24 @@ PE_AI_LEVEL2_PROVIDER=openrouter
 OPENROUTER_API_KEY=sk-or-v1-...
 PE_OPENROUTER_LEVEL1_MODEL=anthropic/claude-haiku-5.5
 PE_OPENROUTER_LEVEL2_MODEL=openai/gpt-6.2-sol
+PE_OPENROUTER_PRE_OPEN_LEVEL2_MODEL=anthropic/claude-haiku-5.5
 ```
 
 Level 1 remains available with Ollama by setting `PE_AI_LEVEL1_PROVIDER=ollama`. There is no automatic provider
 fallback: an OpenRouter failure fails the analysis instead of silently sending the evidence to another configured
 provider.
+
+### Pre-open scan on the Intraday Engine page
+
+**Get the Pre-open Qualified Stocks** does not use the two provider settings above:
+
+- Level 1 always uses the `PE_OLLAMA_*` model and endpoint. It picks 20 stocks from the largest Nifty 500 pre-open
+  gainers and losers.
+- Level 2 always uses OpenRouter with `PE_OPENROUTER_PRE_OPEN_LEVEL2_MODEL`. It plans a 9:15 to 9:45 AM IST scalp per
+  stock from the previous session's five-minute candles and earlier daily summaries. It makes one paid request for
+  every five stocks, and it needs `OPENROUTER_API_KEY`.
+
+The scan needs a connected FYERS account, and prices are final from 9:08 AM IST.
 
 ### Level 1 system prompt override
 

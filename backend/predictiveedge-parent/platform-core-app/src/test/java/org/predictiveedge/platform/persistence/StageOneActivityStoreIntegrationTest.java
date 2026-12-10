@@ -2,7 +2,6 @@ package org.predictiveedge.platform.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityManagerFactory;
@@ -35,37 +34,30 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
 import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.containers.PostgreSQLContainer;
 
 /**
- * Runs the Stage-1 JPA mappings against PostgreSQL 16 with every migration applied. Hibernate runs in
+ * Runs the Stage-1 JPA mappings against PostgreSQL with every migration applied. Hibernate runs in
  * {@code validate} mode, so a mapping that drifts from V018 fails here before it reaches the application.
  */
 class StageOneActivityStoreIntegrationTest {
     private static final Instant SEARCHED_AT = Instant.parse("2026-11-25T03:45:00Z");
     private static final LocalDate TRADING_DATE = LocalDate.of(2026, 11, 25);
 
-    private static PostgreSQLContainer<?> postgres;
+    private static TemporaryPostgresDatabase database;
     private static EntityManagerFactory entityManagers;
     private static JdbcTemplate jdbc;
     private static StageOneActivityStore store;
 
     @BeforeAll
     static void startDatabase() throws Exception {
-        // Runs wherever Docker is available. Without Docker the test is reported as skipped.
-        assumeTrue(DockerClientFactory.instance().isDockerAvailable(),
-                "Docker is required for the Stage-1 persistence test");
-        postgres = new PostgreSQLContainer<>("postgres:16-alpine");
-        postgres.start();
+        database = TemporaryPostgresDatabase.create();
         Flyway.configure()
-                .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                .dataSource(database.url(), database.user(), database.password())
                 .locations("classpath:db/migration")
                 .load()
                 .migrate();
 
-        var dataSource = new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(),
-                postgres.getPassword());
+        var dataSource = new DriverManagerDataSource(database.url(), database.user(), database.password());
         jdbc = new JdbcTemplate(dataSource);
         var factory = new LocalContainerEntityManagerFactoryBean();
         factory.setDataSource(dataSource);
@@ -79,9 +71,9 @@ class StageOneActivityStoreIntegrationTest {
     }
 
     @AfterAll
-    static void stopDatabase() {
+    static void stopDatabase() throws Exception {
         if (entityManagers != null) entityManagers.close();
-        if (postgres != null) postgres.stop();
+        if (database != null) database.close();
     }
 
     @Test

@@ -1,0 +1,247 @@
+package org.predictiveedge.chart.application;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import org.junit.jupiter.api.Test;
+import org.predictiveedge.broker.domain.Candle;
+import org.predictiveedge.broker.domain.HistoricalDataRequest;
+import org.predictiveedge.broker.domain.LiveMarketDataInstrument;
+import org.predictiveedge.broker.domain.MarketDataInstrumentKind;
+import org.predictiveedge.chart.application.PreOpenQuoteSource.PreOpenQuote;
+import org.predictiveedge.chart.application.PreOpenScalp.Conviction;
+import org.predictiveedge.chart.application.PreOpenScalp.Direction;
+import org.predictiveedge.chart.application.PreOpenScalp.LevelOneRun;
+import org.predictiveedge.chart.application.PreOpenScalp.Mover;
+import org.predictiveedge.chart.application.PreOpenScalp.Phase;
+import org.predictiveedge.chart.application.PreOpenScalp.PlanDraft;
+import org.predictiveedge.chart.application.PreOpenScalp.ScalpPlan;
+import org.predictiveedge.chart.application.PreOpenScalp.Selection;
+import org.predictiveedge.chart.application.PreOpenScalp.Side;
+import org.predictiveedge.chart.application.PreOpenScalp.StockContext;
+
+class PreOpenScalpServiceTest {
+    private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
+    private static final LocalDate TODAY = LocalDate.of(2026, 12, 10);
+    private static final UUID USER = UUID.randomUUID();
+
+    private List<PreOpenQuote> quotes = quotes(30, 30);
+    private FyersIntradayApprovals.DailyList approved;
+    private int previousClose = 100;
+    private final List<HistoricalDataRequest> historyRequests = new ArrayList<>();
+    private final List<List<StockContext>> levelTwoBatches = new CopyOnWriteArrayList<>();
+    private Boolean sessionOpen;
+    private java.util.function.Function<String, PlanDraft> planner = symbol -> plan(symbol, Direction.LONG, "101", "100", "103");
+    private List<Selection> levelOneAnswer;
+
+    @Test
+    void selectsTenGainersAndTenLosersAndRanksThemByScore() {
+        LevelOneRun run = service("09:10").runLevelOne(USER);
+
+        assertThat(run.phase()).isEqualTo(Phase.FINAL);
+        assertThat(run.tradingDate()).isEqualTo(TODAY);
+        assertThat(run.stocks()).hasSize(20);
+        assertThat(run.stocks()).filteredOn(stock -> stock.mover().side() == Side.GAINER).hasSize(10);
+        assertThat(run.stocks()).extracting(PreOpenScalp.SelectedStock::rank)
+                .containsExactlyElementsOf(IntStream.rangeClosed(1, 20).boxed().toList());
+        assertThat(run.stocks()).extracting(PreOpenScalp.SelectedStock::score)
+                .isSortedAccordingTo(java.util.Comparator.reverseOrder());
+        assertThat(run.warnings()).isEmpty();
+    }
+
+    @Test
+    void fillsTheListFromTheOtherSideWhenOneSideIsShort() {
+        quotes = quotes(30, 3);
+        for (int index = 4; index <= 30; index++) quotes.add(quote("L" + index, 100));
+        LevelOneRun run = service("09:10").runLevelOne(USER);
+        assertThat(run.stocks()).hasSize(20).filteredOn(stock -> stock.mover().side() == Side.LOSER).hasSize(3);
+    }
+
+    @Test
+    void ignoresInventedAndRepeatedSymbolsAndSaysTheListIsShort() {
+        levelOneAnswer = List.of(new Selection("G1", Direction.LONG, 60, "ok"),
+                new Selection("G1", Direction.LONG, 50, "repeat"), new Selection("MADEUP", Direction.LONG, 99, "no"));
+        LevelOneRun run = service("09:10").runLevelOne(USER);
+        assertThat(run.stocks()).extracting(stock -> stock.mover().symbol()).containsExactly("G1");
+        assertThat(run.warnings()).anyMatch(warning -> warning.contains("1 usable stocks instead of 20"));
+    }
+
+    @Test
+    void refusesToRankAPartialScan() {
+        quotes = quotes(20, 20);
+        assertThatThrownBy(() -> service("09:10").runLevelOne(USER)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("only 40 of 60 stocks");
+    }
+
+    @Test
+    void refusesToRunBeforeThePreOpenSessionAndWarnsAroundIt() {
+        assertThatThrownBy(() -> service("08:59").runLevelOne(USER)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(service("09:05").runLevelOne(USER).warnings()).anyMatch(warning -> warning.contains("indicative"));
+        assertThat(sessionOpen).isFalse();
+        assertThat(service("09:20").runLevelOne(USER).phase()).isEqualTo(Phase.WINDOW_OPEN);
+        assertThat(sessionOpen).isTrue();
+        assertThat(service("19:00").runLevelOne(USER).phase()).isEqualTo(Phase.REVIEW_ONLY);
+    }
+
+    @Test
+    void scansOnlyApprovedNiftyStocksWhenAnApprovalListWasUploaded() {
+        approved = new FyersIntradayApprovals.DailyList(TODAY, Set.of("G1", "L1", "OUTSIDE"), Instant.EPOCH);
+        LevelOneRun run = service("09:10").runLevelOne(USER);
+        assertThat(run.universeStocks()).isEqualTo(2);
+        assertThat(run.stocks()).extracting(stock -> stock.mover().symbol()).containsExactlyInAnyOrder("G1", "L1");
+    }
+
+    @Test
+    void givesLevelTwoOnlyEarlierSessionsInSmallBatches() {
+        var service = service("09:12");
+        var run = service.runLevelTwo(USER, "account", service.runLevelOne(USER));
+
+        assertThat(run.plans()).hasSize(20);
+        assertThat(run.plans()).extracting(ScalpPlan::levelOneRank).isSorted();
+        assertThat(run.plans().getFirst().riskReward()).isEqualByComparingTo("2");
+        assertThat(levelTwoBatches).hasSize(4).allMatch(batch -> batch.size() == 5);
+        assertThat(historyRequests).allMatch(request ->
+                !request.to().isAfter(TODAY.atStartOfDay(IST).toInstant()));
+        StockContext context = levelTwoBatches.getFirst().getFirst();
+        assertThat(context.previousSession().date()).isEqualTo(TODAY.minusDays(1));
+        assertThat(context.previousCandles()).hasSize(75);
+        assertThat(context.previousCandles().getFirst().start()).isEqualTo("09:15");
+        assertThat(context.previousCandles().getLast().start()).isEqualTo("15:25");
+        assertThat(context.earlierSessions()).extracting(PreOpenScalp.SessionSummary::date)
+                .containsExactly(TODAY.minusDays(2));
+    }
+
+    @Test
+    void turnsInconsistentPricesIntoNoTrade() {
+        planner = symbol -> switch (symbol) {
+            case "G1" -> plan(symbol, Direction.LONG, "101", "102", "103");
+            case "G2" -> plan(symbol, Direction.SHORT, "101", "102", "103");
+            case "G3" -> plan(symbol, Direction.LONG, "200", "199", "203");
+            case "G4" -> plan(symbol, Direction.LONG, null, "99", "103");
+            default -> plan(symbol, Direction.NO_TRADE, null, null, null);
+        };
+        var service = service("09:12");
+        var run = service.runLevelTwo(USER, "account", service.runLevelOne(USER));
+        assertThat(run.plans()).allMatch(plan -> plan.decision() == Direction.NO_TRADE && plan.entry() == null);
+        assertThat(run.plans()).filteredOn(plan -> plan.trigger().startsWith("No trade. Level 2")).hasSize(4);
+    }
+
+    @Test
+    void keepsTheOtherStocksWhenOneLevelTwoRequestFails() {
+        planner = symbol -> {
+            if (symbol.equals("G1")) throw new IllegalStateException("OpenRouter returned HTTP 502");
+            return plan(symbol, Direction.LONG, "101", "100", "103");
+        };
+        var service = service("09:12");
+        var run = service.runLevelTwo(USER, "account", service.runLevelOne(USER));
+        assertThat(run.plans()).hasSize(15);
+        assertThat(run.failures()).hasSize(5).allMatch(failure -> failure.reason().contains("502"));
+    }
+
+    @Test
+    void rejectsCandlesOnADifferentPriceBasis() {
+        previousClose = 200;
+        var service = service("09:12");
+        var levelOne = service.runLevelOne(USER);
+        assertThatThrownBy(() -> service.runLevelTwo(USER, "account", levelOne))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("corporate action");
+    }
+
+    private PreOpenScalpService service(String time) {
+        Clock clock = Clock.fixed(TODAY.atTime(LocalTime.parse(time)).atZone(IST).toInstant(), IST);
+        Set<String> universe = IntStream.rangeClosed(1, 30).boxed()
+                .flatMap(index -> java.util.stream.Stream.of("G" + index, "L" + index)).collect(Collectors.toSet());
+        var approvals = new FyersIntradayApprovals(new FyersIntradayApprovals.Store() {
+            @Override public void save(UUID user, FyersIntradayApprovals.DailyList list) { }
+            @Override public Optional<FyersIntradayApprovals.DailyList> findLatestOnOrBefore(UUID user, LocalDate date) {
+                return Optional.ofNullable(approved);
+            }
+        }, clock);
+        return new PreOpenScalpService(() -> universe, () -> (user, symbols, date, open) -> {
+            sessionOpen = open;
+            return quotes.stream().filter(quote -> symbols.contains(quote.symbol())).toList();
+        }, approvals, levelOne(), levelTwo(), (context, instruments) -> instruments.stream()
+                .map(instrument -> new LiveMarketDataInstrument(instrument, "NSE:" + instrument.symbol() + "-EQ",
+                        MarketDataInstrumentKind.EQUITY)).toList(), (context, request) -> {
+            historyRequests.add(request);
+            return candles(request);
+        }, clock);
+    }
+
+    private PreOpenLevelOnePort levelOne() {
+        return new PreOpenLevelOnePort() {
+            @Override public String model() { return "ollama:test"; }
+            @Override public List<Selection> select(List<Mover> gainers, int gainerCount, List<Mover> losers,
+                    int loserCount) {
+                if (levelOneAnswer != null) return levelOneAnswer;
+                var result = new ArrayList<Selection>();
+                gainers.stream().limit(gainerCount).forEach(mover ->
+                        result.add(new Selection(mover.symbol(), Direction.LONG, 90 - result.size(), "gap")));
+                losers.stream().limit(loserCount).forEach(mover ->
+                        result.add(new Selection(mover.symbol(), Direction.SHORT, 95 - result.size(), "gap")));
+                return result;
+            }
+        };
+    }
+
+    private PreOpenLevelTwoPort levelTwo() {
+        return new PreOpenLevelTwoPort() {
+            @Override public String model() { return "openrouter:test"; }
+            @Override public List<PlanDraft> plan(LocalDate tradingDate, List<StockContext> stocks) {
+                levelTwoBatches.add(stocks);
+                return stocks.stream().map(stock -> planner.apply(stock.stock().mover().symbol())).toList();
+            }
+        };
+    }
+
+    private static PlanDraft plan(String symbol, Direction direction, String entry, String stop, String target) {
+        return new PlanDraft(symbol, direction, number(entry), number(stop), number(target), Conviction.MEDIUM,
+                "Break of 101", "Previous high", "Gap fill");
+    }
+
+    private static BigDecimal number(String value) { return value == null ? null : new BigDecimal(value); }
+
+    /** Moves stay within 3 percent, so the test plans are near the pre-open price. */
+    private static List<PreOpenQuote> quotes(int gainers, int losers) {
+        var quotes = new ArrayList<PreOpenQuote>();
+        for (int index = 1; index <= gainers; index++) quotes.add(quote("G" + index, 100 + (31 - index) * 0.1));
+        for (int index = 1; index <= losers; index++) quotes.add(quote("L" + index, 100 - (31 - index) * 0.1));
+        return quotes;
+    }
+
+    private static PreOpenQuote quote(String symbol, double price) {
+        return new PreOpenQuote(symbol, BigDecimal.valueOf(100), BigDecimal.valueOf(price), 1000L, null, null);
+    }
+
+    /** Two earlier sessions, a pre-open candle that must be ignored, and today's candle that must never be used. */
+    private List<Candle> candles(HistoricalDataRequest request) {
+        var candles = new ArrayList<Candle>();
+        for (int day = 2; day >= 1; day--) {
+            var start = TODAY.minusDays(day).atTime(9, 15).atZone(IST);
+            candles.add(candle(request, start.minusMinutes(10).toInstant()));
+            for (int index = 0; index < 75; index++) candles.add(candle(request, start.plusMinutes(5L * index).toInstant()));
+        }
+        candles.add(candle(request, TODAY.atTime(9, 15).atZone(IST).toInstant()));
+        return candles;
+    }
+
+    private Candle candle(HistoricalDataRequest request, Instant time) {
+        BigDecimal close = BigDecimal.valueOf(previousClose);
+        return new Candle(request.instrument(), time, close, close.add(BigDecimal.ONE), close.subtract(BigDecimal.ONE),
+                close, 100, null);
+    }
+}

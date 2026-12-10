@@ -5,10 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import java.math.BigDecimal;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -21,40 +17,28 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.HashSet;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.predictiveedge.chart.application.LiveMarketScreenSource;
 import org.predictiveedge.chart.application.MarketScreenCsvParser;
 import org.predictiveedge.chart.application.MarketScreenDataCopy;
+import org.predictiveedge.chart.application.Nifty500Universe;
 import org.predictiveedge.chart.domain.MarketScreenObservation;
 import org.predictiveedge.chart.domain.MarketScreenType;
 
 /** Official NSE CM Market MCP intake adapter. It emits the same canonical copy as CSV intake. */
 final class NseMcpLiveMarketScreenSource implements LiveMarketScreenSource {
-    private static final URI NIFTY_500_CONSTITUENTS = URI.create(
-            "https://www.niftyindices.com/IndexConstituent/ind_nifty500list.csv");
-    private static final Duration UNIVERSE_TTL = Duration.ofHours(12);
     private static final Map<MarketScreenType, List<String>> TOOL_CANDIDATES = tools();
     private static final Set<String> ELIGIBLE_SERIES = Set.of("EQ");
     private final NseMcpGateway gateway;
     private final ObjectMapper json;
     private final Clock clock;
-    private final Supplier<HttpClient> http;
-    private volatile Set<String> cachedNifty500 = Set.of();
-    private volatile Instant universeFetchedAt = Instant.EPOCH;
+    private final Nifty500Universe nifty500;
 
-    NseMcpLiveMarketScreenSource(NseMcpGateway gateway, ObjectMapper json, Clock clock) {
-        this(gateway, json, clock,
-                () -> HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build());
-    }
-
-    NseMcpLiveMarketScreenSource(NseMcpGateway gateway, ObjectMapper json, Clock clock,
-            Supplier<HttpClient> http) {
+    NseMcpLiveMarketScreenSource(NseMcpGateway gateway, ObjectMapper json, Clock clock, Nifty500Universe nifty500) {
         this.gateway = Objects.requireNonNull(gateway);
         this.json = Objects.requireNonNull(json);
         this.clock = Objects.requireNonNull(clock);
-        this.http = Objects.requireNonNull(http);
+        this.nifty500 = Objects.requireNonNull(nifty500);
     }
 
     @Override
@@ -174,7 +158,7 @@ final class NseMcpLiveMarketScreenSource implements LiveMarketScreenSource {
     }
 
     private List<JsonNode> nifty500Rows(String tool) {
-        Set<String> universe = nifty500Universe();
+        Set<String> universe = nifty500.equitySymbols();
         var result = new LinkedHashMap<String, JsonNode>();
         for (char prefix = 'A'; prefix <= 'Z' && result.size() < universe.size(); prefix++) {
             for (JsonNode row : rows(tool, Map.of("limit", 500, "symbolFilter", String.valueOf(prefix)))) {
@@ -196,74 +180,6 @@ final class NseMcpLiveMarketScreenSource implements LiveMarketScreenSource {
         JsonNode root = payload(gateway.callTool(NseMcpServer.CM_MARKET, tool, arguments));
         if (root.hasNonNull("error")) throw new IllegalStateException(root.path("error").asText());
         return findRows(root);
-    }
-
-    private Set<String> nifty500Universe() {
-        Instant now = clock.instant();
-        Set<String> current = cachedNifty500;
-        if (!current.isEmpty() && universeFetchedAt.plus(UNIVERSE_TTL).isAfter(now)) return current;
-        synchronized (this) {
-            if (!cachedNifty500.isEmpty() && universeFetchedAt.plus(UNIVERSE_TTL).isAfter(now))
-                return cachedNifty500;
-            try {
-                HttpRequest request = HttpRequest.newBuilder(NIFTY_500_CONSTITUENTS)
-                        .timeout(Duration.ofSeconds(30))
-                        .header("Accept", "text/csv,*/*")
-                        .header("User-Agent", "Mozilla/5.0 (compatible; PredictiveEdge/0.1; research-only)")
-                        .header("Referer", "https://www.niftyindices.com/")
-                        .GET().build();
-                HttpResponse<String> response = http.get().send(request, HttpResponse.BodyHandlers.ofString());
-                if (response.statusCode() / 100 != 2)
-                    throw new IllegalStateException("Official Nifty 500 constituent download returned HTTP "
-                            + response.statusCode());
-                Set<String> parsed = parseNifty500(response.body());
-                if (parsed.size() < 450)
-                    throw new IllegalStateException("Official Nifty 500 constituent file is incomplete");
-                cachedNifty500 = parsed;
-                universeFetchedAt = now;
-                return parsed;
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Nifty 500 constituent download was interrupted", interrupted);
-            } catch (java.io.IOException failure) {
-                throw new IllegalStateException("Nifty 500 constituent download failed", failure);
-            }
-        }
-    }
-
-    private static Set<String> parseNifty500(String csv) {
-        var symbols = new HashSet<String>();
-        String[] lines = csv.replace("\r", "").split("\n");
-        if (lines.length < 2) return Set.of();
-        List<String> header = csvFields(lines[0]);
-        int symbolColumn = -1;
-        for (int index = 0; index < header.size(); index++)
-            if (header.get(index).trim().equalsIgnoreCase("Symbol")) symbolColumn = index;
-        if (symbolColumn < 0) throw new IllegalStateException("Official constituent file has no Symbol column");
-        for (int line = 1; line < lines.length; line++) {
-            List<String> fields = csvFields(lines[line]);
-            if (fields.size() > symbolColumn && !fields.get(symbolColumn).isBlank())
-                symbols.add(fields.get(symbolColumn).trim().toUpperCase(Locale.ROOT));
-        }
-        return Set.copyOf(symbols);
-    }
-
-    private static List<String> csvFields(String line) {
-        var result = new ArrayList<String>();
-        var field = new StringBuilder();
-        boolean quoted = false;
-        for (int index = 0; index < line.length(); index++) {
-            char value = line.charAt(index);
-            if (value == '"') {
-                if (quoted && index + 1 < line.length() && line.charAt(index + 1) == '"') {
-                    field.append('"'); index++;
-                } else quoted = !quoted;
-            } else if (value == ',' && !quoted) {
-                result.add(field.toString()); field.setLength(0);
-            } else field.append(value);
-        }
-        result.add(field.toString());
-        return result;
     }
 
     private JsonNode quote(String symbol) {

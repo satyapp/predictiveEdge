@@ -8,7 +8,7 @@ export type AnalysisHistorySummary = {
   runId: string;
   category: string;
   resultKind: 'PRE_OPEN_FULL' | 'PRE_OPEN_DETERMINISTIC' | 'MARKET_SCREEN' | 'MARKET_SCREEN_FULL'
-    | 'CONSOLIDATED_LEVEL_ONE' | 'LEVEL_TWO' | 'LEVEL_ONE_FIA';
+    | 'CONSOLIDATED_LEVEL_ONE' | 'LEVEL_TWO' | 'LEVEL_ONE_FIA' | 'PRE_OPEN_SCALP_LEVEL_ONE' | 'PRE_OPEN_SCALP_LEVEL_TWO';
   fileName: string;
   sourceSha256: string;
   tradingDate: string;
