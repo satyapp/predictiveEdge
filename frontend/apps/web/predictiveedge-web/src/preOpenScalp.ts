@@ -45,6 +45,9 @@ export type ScalpPlan = {
   risk: string;
   previousSession: string;
   previousSessionCandles: number;
+  /** Both are missing in plans saved by older versions. The conflict is set only when Level 2 disagrees with Level 1. */
+  levelOneBias?: ScalpDirection | null;
+  levelOneConflict?: string | null;
 };
 
 export type PreOpenLevelTwoRun = {

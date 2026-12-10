@@ -29,7 +29,8 @@ provider.
 - Level 2 always uses OpenRouter with `PE_OPENROUTER_PRE_OPEN_LEVEL2_MODEL`, and it needs `OPENROUTER_API_KEY`. It runs
   only when the user selects stocks in the Level 1 ranking and starts it. The selected stocks go one at a time,
   with one paid request per stock. Each request plans a 9:15 to 9:45 AM IST scalp from that stock's previous-session
-  five-minute candles and earlier daily summaries.
+  five-minute candles, today's pre-open data and earlier daily summaries. Haiku must conclude with one LONG or SHORT
+  plan. It can disagree with Level 1, and then the plan shows the conflict and Haiku's reason. Doubt shows as low conviction. The page shows no trade only when the returned prices are inconsistent.
 
 The scan needs a connected FYERS account, and prices are final from 9:08 AM IST. The page restores the day's latest
 Level 1 run and latest Level 2 plans. Plans from an earlier scan stay until Level 2 runs on the new ranking. Every run stays in Analysis History.

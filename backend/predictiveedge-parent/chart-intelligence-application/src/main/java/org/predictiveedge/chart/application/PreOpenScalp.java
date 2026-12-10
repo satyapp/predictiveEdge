@@ -66,11 +66,17 @@ public final class PreOpenScalp {
 
     /** One Level 2 answer before its prices are checked. Prices are null when there is no trade. */
     public record PlanDraft(Direction decision, BigDecimal entry, BigDecimal stopLoss,
-            BigDecimal target, Conviction conviction, String trigger, String rationale, String risk) { }
+            BigDecimal target, Conviction conviction, String trigger, String rationale, String risk,
+            String levelOneConflict) { }
 
+    /**
+     * @param levelOneBias the Level 1 direction this plan was compared with; null in plans saved by older versions
+     * @param levelOneConflict why Level 2 chose another direction than Level 1; null when they agree
+     */
     public record ScalpPlan(int levelOneRank, String symbol, Side side, Direction decision, BigDecimal entry,
             BigDecimal stopLoss, BigDecimal target, BigDecimal riskReward, Conviction conviction, String trigger,
-            String rationale, String risk, LocalDate previousSession, int previousSessionCandles) { }
+            String rationale, String risk, LocalDate previousSession, int previousSessionCandles,
+            Direction levelOneBias, String levelOneConflict) { }
 
     /** The Level 2 result for one stock. */
     public record LevelTwoRun(LocalDate tradingDate, Instant generatedAt, String model, String windowStart,

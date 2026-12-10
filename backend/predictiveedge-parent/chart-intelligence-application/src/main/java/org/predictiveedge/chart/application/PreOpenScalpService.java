@@ -239,7 +239,15 @@ public final class PreOpenScalpService {
                 trade ? draft.decision() : Direction.NO_TRADE, trade ? draft.entry() : null,
                 trade ? draft.stopLoss() : null, trade ? draft.target() : null, riskReward, draft.conviction(),
                 problem == null ? draft.trigger() : "No trade. " + problem, draft.rationale(), draft.risk(),
-                context.previousSession().date(), context.previousCandles().size());
+                context.previousSession().date(), context.previousCandles().size(), stock.bias(),
+                trade ? conflict(stock.bias(), draft) : null);
+    }
+
+    /** The directions decide whether there is a conflict, not the model's text. */
+    private static String conflict(Direction levelOneBias, PlanDraft draft) {
+        if (draft.decision() == levelOneBias) return null;
+        String reason = draft.levelOneConflict();
+        return reason == null || reason.isBlank() ? "Level 2 did not explain the difference." : reason.strip();
     }
 
     private static String priceProblem(PlanDraft draft, BigDecimal preOpenPrice) {

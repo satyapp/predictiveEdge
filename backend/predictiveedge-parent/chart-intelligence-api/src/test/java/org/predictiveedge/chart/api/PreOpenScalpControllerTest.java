@@ -114,7 +114,7 @@ class PreOpenScalpControllerTest {
     private static PreOpenScalp.ScalpPlan plan(String symbol, int rank) {
         return new PreOpenScalp.ScalpPlan(rank, symbol, PreOpenScalp.Side.GAINER, PreOpenScalp.Direction.NO_TRADE,
                 null, null, null, null, PreOpenScalp.Conviction.LOW, "None", "Levels conflict", "Gap fill",
-                TODAY.minusDays(1), 75);
+                TODAY.minusDays(1), 75, PreOpenScalp.Direction.LONG, null);
     }
 
     @Test

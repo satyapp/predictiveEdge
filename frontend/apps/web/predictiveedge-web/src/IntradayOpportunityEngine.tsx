@@ -155,12 +155,14 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
         ? 'Each plan appears here as soon as it is ready.' : 'Select stocks in the Level 1 ranking, then run Level 2 analysis.'}</p></div></div>
         : <div className="scalp-list">{scalps.map(({ plan, windowStart, windowEnd }) => <article key={plan.symbol} className={plan.decision === 'NO_TRADE' ? 'no-trade' : ''}>
           <header><span>#{plan.levelOneRank}</span><h4>{plan.symbol}</h4><Direction value={plan.decision} /><small>{plan.conviction.toLowerCase()} conviction</small></header>
+          {plan.levelOneConflict && plan.levelOneBias && <div className="level-conflict"><b>Conflicts with Level 1</b>
+            <p>Level 1: <Direction value={plan.levelOneBias} /> Haiku: <Direction value={plan.decision} /></p><p>{plan.levelOneConflict}</p></div>}
           {plan.decision !== 'NO_TRADE' && <dl className="scalp-prices"><div><dt>Entry</dt><dd>{rupees(plan.entry)}</dd></div><div><dt>Stop</dt><dd>{rupees(plan.stopLoss)}</dd></div><div><dt>Target</dt><dd>{rupees(plan.target)}</dd></div><div><dt>Reward : risk</dt><dd>{plan.riskReward?.toFixed(2)}</dd></div></dl>}
           <dl><dt>Trigger</dt><dd>{plan.trigger}</dd><dt>Why</dt><dd>{plan.rationale}</dd><dt>Risk</dt><dd>{plan.risk}</dd></dl>
           <small>Planned for {windowStart} to {windowEnd} IST from {plan.previousSessionCandles} candles of {plan.previousSession}</small>
         </article>)}</div>}
     </section>
 
-    <div className="freshness-rule">ⓘ These plans are AI research, not trading instructions. Scores and conviction are not probabilities of profit. Check the live price before you act, and close any scalp by 9:45 AM.</div>
+    <div className="freshness-rule">ⓘ These plans are AI research, not trading instructions. Scores and conviction are not probabilities of profit. Level 2 always picks a direction, so skip the trade if its trigger does not happen or its conviction is too low for you. Check the live price before you act, and close any scalp by 9:45 AM.</div>
   </section>;
 }

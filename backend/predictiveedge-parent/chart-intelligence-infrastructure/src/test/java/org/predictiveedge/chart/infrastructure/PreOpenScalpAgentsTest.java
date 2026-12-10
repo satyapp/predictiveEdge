@@ -40,15 +40,19 @@ class PreOpenScalpAgentsTest {
     }
 
     @Test
-    void levelTwoSendsEveryPreviousDayCandleAndReadsNullPrices() throws Exception {
+    void levelTwoSendsEveryPreviousDayCandleAndMustConclude() throws Exception {
         transport.answer = """
-                {"decision":"NO_TRADE","entry":null,"stop_loss":null,"target":null,
-                 "conviction":"LOW","trigger":"None","rationale":"Levels conflict","risk":"Gap fill"}
+                {"rationale":"Above the previous high","decision":"LONG","level_one_conflict":"","entry":105.5,"stop_loss":104,"target":108,
+                 "conviction":"LOW","trigger":"Trade above 105.5","risk":"Gap fill"}
                 """;
         var plan = levelTwo().plan(LocalDate.of(2026, 12, 10), context());
 
-        assertThat(plan.decision()).isEqualTo(Direction.NO_TRADE);
-        assertThat(plan.entry()).isNull();
+        assertThat(plan.decision()).isEqualTo(Direction.LONG);
+        assertThat(plan.entry()).isEqualByComparingTo("105.5");
+        assertThat(transport.schema.at("/properties/decision/enum")).extracting(JsonNode::asText)
+                .containsExactly("LONG", "SHORT");
+        assertThat(transport.schema.at("/properties/entry/type").asText()).isEqualTo("number");
+        assertThat(transport.schema.path("required")).hasSize(9);
         JsonNode stock = json.readTree(transport.prompt).path("stock");
         assertThat(stock.at("/previous_session/five_minute_candles/0").toString())
                 .isEqualTo("[\"09:15\",99,101,98,100,500]");

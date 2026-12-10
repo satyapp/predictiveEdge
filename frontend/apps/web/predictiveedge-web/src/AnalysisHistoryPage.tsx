@@ -10,6 +10,7 @@ function PreOpenPlans({ report, onOpenLevelOne }: { report: SavedPreOpenLevelTwo
       <h3>Level 2 · {plan.symbol} · {plan.decision.replace('_', ' ')}</h3>
       <p>Scalping window {run.windowStart} to {run.windowEnd} IST</p>
       {plan.decision !== 'NO_TRADE' && <p>Entry ₹{plan.entry} · Stop ₹{plan.stopLoss} · Target ₹{plan.target} · Reward : risk {plan.riskReward}</p>}
+      {plan.levelOneConflict && plan.levelOneBias && <p><b>Conflicts with Level 1 ({plan.levelOneBias.replace('_', ' ')}):</b> {plan.levelOneConflict}</p>}
       <p>Trigger: {plan.trigger}</p><p>Why: {plan.rationale}</p><p>Risk: {plan.risk}</p>
     </article>)}
     <button className="aw-secondary" onClick={() => onOpenLevelOne(report.levelOneRunId)}>Open source Level 1 analysis</button>

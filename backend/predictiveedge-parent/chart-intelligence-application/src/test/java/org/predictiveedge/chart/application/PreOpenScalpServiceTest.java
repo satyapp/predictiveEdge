@@ -44,6 +44,7 @@ class PreOpenScalpServiceTest {
     private final List<HistoricalDataRequest> historyRequests = new ArrayList<>();
     private final List<StockContext> levelTwoStocks = new ArrayList<>();
     private Boolean sessionOpen;
+    private String conflict = "";
     private PlanDraft draft = plan(Direction.LONG, "101", "100", "103");
     private List<Selection> levelOneAnswer;
 
@@ -138,6 +139,28 @@ class PreOpenScalpServiceTest {
     }
 
     @Test
+    void keepsAPlanThatConflictsWithLevelOneAndItsReason() {
+        conflict = "The gap runs into the previous high.";
+        draft = plan(Direction.SHORT, "103", "104", "101");
+        ScalpPlan plan = planFirstGainer();
+        assertThat(plan.decision()).isEqualTo(Direction.SHORT);
+        assertThat(plan.entry()).isEqualByComparingTo("103");
+        assertThat(plan.levelOneBias()).isEqualTo(Direction.LONG);
+        assertThat(plan.levelOneConflict()).isEqualTo(conflict);
+
+        conflict = " ";
+        draft = plan(Direction.SHORT, "103", "104", "101");
+        assertThat(planFirstGainer().levelOneConflict()).isEqualTo("Level 2 did not explain the difference.");
+    }
+
+    @Test
+    void showsNoConflictWhenBothLevelsAgree() {
+        conflict = "Same direction.";
+        draft = plan(Direction.LONG, "103", "102", "105");
+        assertThat(planFirstGainer().levelOneConflict()).isNull();
+    }
+
+    @Test
     void refusesAStockOutsideTheRanking() {
         var service = service("09:12");
         var levelOne = service.runLevelOne(USER);
@@ -206,9 +229,9 @@ class PreOpenScalpServiceTest {
         };
     }
 
-    private static PlanDraft plan(Direction direction, String entry, String stop, String target) {
+    private PlanDraft plan(Direction direction, String entry, String stop, String target) {
         return new PlanDraft(direction, number(entry), number(stop), number(target), Conviction.MEDIUM,
-                "Break of 101", "Previous high", "Gap fill");
+                "Break of 101", "Previous high", "Gap fill", conflict);
     }
 
     private static BigDecimal number(String value) { return value == null ? null : new BigDecimal(value); }
