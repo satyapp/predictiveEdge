@@ -46,14 +46,14 @@ class PreOpenScalpControllerTest {
         verify(store).append(saved.capture());
         assertThat(saved.getValue().runId()).isEqualTo(runId);
         when(store.findById(user, runId)).thenReturn(Optional.of(saved.getValue()));
-        var levelTwo = new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test", "09:15", "09:45",
-                List.of(), List.of());
-        when(service.runLevelTwo(eq(user), eq("account"), any())).thenReturn(levelTwo);
+        var levelTwo = new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test", "09:15", "09:45", null);
+        when(service.runLevelTwo(eq(user), eq("account"), any(), any())).thenReturn(levelTwo);
 
-        var response = controller.levelTwo(identity, runId, new PreOpenScalpController.LevelTwoRequest("account"));
+        var response = controller.levelTwo(identity, runId,
+                new PreOpenScalpController.LevelTwoRequest("account", "INFY"));
 
         assertThat(response.levelOneRunId()).isEqualTo(runId);
-        verify(service).runLevelTwo(user, "account", levelOne);
+        verify(service).runLevelTwo(user, "account", levelOne, "INFY");
     }
 
     @Test
@@ -63,7 +63,7 @@ class PreOpenScalpControllerTest {
         when(store.findById(user, runId)).thenReturn(Optional.of(new StoredAnalysisRun(runId, user, "Top Gainers",
                 "MARKET_SCREEN_FULL", "file", "0".repeat(64), TODAY, 1, "model", Instant.EPOCH, "{}")));
         assertThatThrownBy(() -> controller.levelTwo(identity, runId,
-                new PreOpenScalpController.LevelTwoRequest("account"))).isInstanceOf(IllegalArgumentException.class);
+                new PreOpenScalpController.LevelTwoRequest("account", "INFY"))).isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(service);
     }
 

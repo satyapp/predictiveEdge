@@ -12,16 +12,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.predictiveedge.broker.domain.Candle;
@@ -46,16 +41,14 @@ import org.predictiveedge.chart.application.PreOpenScalp.Selection;
 import org.predictiveedge.chart.application.PreOpenScalp.SessionSummary;
 import org.predictiveedge.chart.application.PreOpenScalp.Side;
 import org.predictiveedge.chart.application.PreOpenScalp.StockContext;
-import org.predictiveedge.chart.application.PreOpenScalp.StockFailure;
 
 /**
  * Finds Nifty 500 pre-open movers and runs both AI levels. Level 1 selects and ranks the movers. Level 2 plans a
- * 9:15 to 9:45 AM scalp for each one from earlier sessions only.
+ * 9:15 to 9:45 AM scalp for a stock the user picks, from earlier sessions only.
  */
 public final class PreOpenScalpService {
     static final int SELECTED_STOCKS = 20;
     static final int SHORTLIST_PER_SIDE = 20;
-    private static final int LEVEL_TWO_BATCH = 5;
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
     private static final LocalTime PRE_OPEN_START = LocalTime.of(9, 0);
     private static final LocalTime ORDER_ENTRY_CLOSE = LocalTime.of(9, 8);
@@ -142,48 +135,17 @@ public final class PreOpenScalpService {
                 selected, warnings);
     }
 
-    public LevelTwoRun runLevelTwo(UUID userId, String brokerAccountId, LevelOneRun run) {
+    /** Plans one stock. A request never holds two stocks, so the model cannot mix their candles or prices. */
+    public LevelTwoRun runLevelTwo(UUID userId, String brokerAccountId, LevelOneRun run, String symbol) {
         Objects.requireNonNull(userId, "User id is required");
         Objects.requireNonNull(run, "Level 1 run is required");
-        var context = BrokerContext.withoutCredentials(userId, brokerAccountId);
-        var failures = new ArrayList<StockFailure>();
-        var contexts = new ArrayList<StockContext>();
-        for (SelectedStock stock : run.stocks()) {
-            try {
-                contexts.add(stockContext(context, stock, run.tradingDate()));
-            } catch (RuntimeException failure) {
-                failures.add(new StockFailure(stock.mover().symbol(), message(failure)));
-            }
-        }
-        if (contexts.isEmpty())
-            throw new IllegalStateException("Previous-day candles are unavailable: "
-                    + (failures.isEmpty() ? "the Level 1 run has no stocks." : failures.getFirst().reason()));
-
-        var plans = new ArrayList<ScalpPlan>();
-        int historyFailures = failures.size();
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var requests = new LinkedHashMap<List<StockContext>, Future<List<PlanDraft>>>();
-            for (int from = 0; from < contexts.size(); from += LEVEL_TWO_BATCH) {
-                var batch = List.copyOf(contexts.subList(from, Math.min(from + LEVEL_TWO_BATCH, contexts.size())));
-                requests.put(batch, executor.submit(() -> levelTwo.plan(run.tradingDate(), batch)));
-            }
-            for (var request : requests.entrySet()) {
-                try {
-                    collect(request.getKey(), request.getValue().get(), plans, failures);
-                } catch (ExecutionException failure) {
-                    request.getKey().forEach(stock -> failures.add(new StockFailure(
-                            stock.stock().mover().symbol(), message(failure.getCause()))));
-                }
-            }
-        } catch (InterruptedException failure) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Level 2 analysis was interrupted", failure);
-        }
-        if (plans.isEmpty())
-            throw new IllegalStateException("Level 2 analysis failed: " + failures.get(historyFailures).reason());
-        plans.sort(Comparator.comparingInt(ScalpPlan::levelOneRank));
+        SelectedStock stock = run.stocks().stream().filter(value -> value.mover().symbol().equals(symbol)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException(symbol + " is not in this Level 1 ranking."));
+        StockContext context = stockContext(BrokerContext.withoutCredentials(userId, brokerAccountId), stock,
+                run.tradingDate());
+        ScalpPlan plan = plan(context, levelTwo.plan(run.tradingDate(), context));
         return new LevelTwoRun(run.tradingDate(), clock.instant(), levelTwo.model(), CANDLE_TIME.format(WINDOW_START),
-                CANDLE_TIME.format(WINDOW_END), plans, failures);
+                CANDLE_TIME.format(WINDOW_END), plan);
     }
 
     private static Phase phase(LocalTime time) {
@@ -263,18 +225,6 @@ public final class PreOpenScalpService {
                         .map(session -> summary(session.getKey(), session.getValue())).toList());
     }
 
-    private static void collect(List<StockContext> batch, List<PlanDraft> drafts, List<ScalpPlan> plans,
-            List<StockFailure> failures) {
-        Map<String, PlanDraft> bySymbol = drafts.stream()
-                .collect(Collectors.toMap(PlanDraft::symbol, draft -> draft, (first, repeated) -> first));
-        for (StockContext stock : batch) {
-            String symbol = stock.stock().mover().symbol();
-            PlanDraft draft = bySymbol.get(symbol);
-            if (draft == null) failures.add(new StockFailure(symbol, "Level 2 did not return this stock"));
-            else plans.add(plan(stock, draft));
-        }
-    }
-
     /** Keeps the model's trade only when its prices are consistent with its direction and the pre-open price. */
     private static ScalpPlan plan(StockContext context, PlanDraft draft) {
         SelectedStock stock = context.stock();
@@ -336,9 +286,5 @@ public final class PreOpenScalpService {
 
     private static LocalTime marketTime(Candle candle) {
         return LocalTime.ofInstant(candle.timestamp(), MARKET_ZONE);
-    }
-
-    private static String message(Throwable failure) {
-        return failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
     }
 }

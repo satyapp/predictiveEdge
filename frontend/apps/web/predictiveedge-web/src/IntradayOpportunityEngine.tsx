@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AuthSession } from './auth';
 import { FyersConnectionStatus, loadFyersConnection } from './fyers';
 import {
-  orderPlans, PreOpenLevelOneRun, PreOpenLevelTwoRun, runPreOpenLevelOne, runPreOpenLevelTwo, ScalpDirection,
+  PreOpenLevelOneRun, PreOpenLevelTwoRun, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, ScalpDirection,
 } from './preOpenScalp';
 import './intraday-opportunity-engine.css';
 
@@ -20,10 +20,19 @@ function Direction({ value }: { value: ScalpDirection }) {
 export function IntradayOpportunityEngine({ session }: { session: AuthSession }) {
   const [fyers, setFyers] = useState<FyersConnectionStatus>();
   const [levelOne, setLevelOne] = useState<{ runId: string; run: PreOpenLevelOneRun }>();
-  const [levelTwo, setLevelTwo] = useState<PreOpenLevelTwoRun>();
+  const [results, setResults] = useState<PreOpenLevelTwoRun[]>([]);
+  const [failures, setFailures] = useState<{ symbol: string; reason: string }[]>([]);
+  /** Stocks sent to Level 2 that have no result yet. The first one is being analysed. */
+  const [queue, setQueue] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
   const [running, setRunning] = useState<'LEVEL_ONE' | 'LEVEL_TWO'>();
   const [notice, setNotice] = useState('');
-  const [levelTwoError, setLevelTwoError] = useState('');
+  const open = useRef(true);
+
+  useEffect(() => {
+    open.current = true;
+    return () => { open.current = false; };
+  }, []);
 
   useEffect(() => {
     void loadFyersConnection(session.accessToken).then(setFyers).catch(() => setFyers(undefined));
@@ -39,27 +48,40 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   async function scan() {
     if (!fyers?.connected) return setNotice('Connect FYERS in Settings before you run the pre-open scan.');
     if (!fyers.accountId) return setNotice('Reconnect FYERS in Settings because its account identity is unavailable.');
-    setNotice(''); setLevelOne(undefined); setLevelTwo(undefined); setLevelTwoError(''); setRunning('LEVEL_ONE');
+    setNotice(''); setLevelOne(undefined); setResults([]); setFailures([]); setSelected([]); setRunning('LEVEL_ONE');
     try {
-      const result = await runPreOpenLevelOne(session.accessToken);
-      setLevelOne(result);
-      await planScalps(result.runId, fyers.accountId);
+      setLevelOne(await runPreOpenLevelOne(session.accessToken));
     } catch (failure) { setNotice(message(failure, 'The pre-open scan failed.')); }
     finally { setRunning(undefined); }
   }
 
-  /** Runs on its own after a failure, so a retry does not repeat the slower Level 1 analysis. */
-  async function planScalps(runId: string, accountId: string) {
-    setLevelTwoError(''); setRunning('LEVEL_TWO');
-    try {
-      setLevelTwo((await runPreOpenLevelTwo(session.accessToken, runId, accountId)).run);
-    } catch (failure) { setLevelTwoError(message(failure, 'Level 2 analysis failed.')); }
-    finally { setRunning(undefined); }
+  /** Level 2 gets one stock at a time, in Level 1 order. A stock that fails stays selected. */
+  async function planScalps() {
+    const accountId = fyers?.accountId;
+    if (!levelOne || !accountId || selected.length === 0) return;
+    const symbols = levelOne.run.stocks.map((stock) => stock.mover.symbol).filter((symbol) => selected.includes(symbol));
+    setFailures([]); setQueue(symbols); setRunning('LEVEL_TWO');
+    await runOneByOne(symbols, (symbol) => runPreOpenLevelTwo(session.accessToken, levelOne.runId, accountId, symbol),
+      (symbol, result) => {
+        setQueue((current) => current.slice(1));
+        if (result.status === 'rejected') {
+          setFailures((current) => [...current, { symbol, reason: message(result.reason, 'Level 2 analysis failed.') }]);
+          return;
+        }
+        setResults((current) => [...current.filter((value) => value.plan.symbol !== symbol), result.value.run]);
+        setSelected((current) => current.filter((value) => value !== symbol));
+      }, () => open.current);
+    if (open.current) setRunning(undefined);
   }
 
+  const toggle = (symbol: string) => setSelected((current) => current.includes(symbol)
+    ? current.filter((value) => value !== symbol) : [...current, symbol]);
+
   const run = levelOne?.run;
-  const plans = levelTwo ? orderPlans(levelTwo.plans) : [];
+  const allSelected = run !== undefined && selected.length === run.stocks.length;
+  const plans = results.map((result) => result.plan).sort((left, right) => left.levelOneRank - right.levelOneRank);
   const trades = plans.filter((plan) => plan.decision !== 'NO_TRADE').length;
+  const latest = results.at(-1);
 
   return <section className="intraday-engine">
     <div className="intraday-title"><div><p className="eyebrow">NIFTY 500 · PRE-OPEN RESEARCH</p><h2>Intraday Screener</h2><p>Find the top pre-open gainers and losers, then plan scalps for the first 30 minutes of trading.</p></div><span>RESEARCH · NO AUTO-EXECUTION</span></div>
@@ -73,8 +95,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
         <label>Timeframe<select disabled><option>5 minutes</option></select></label>
         <label>Recommendations<select disabled><option>Top 20 gainers and losers</option></select></label>
         <button className="start-engine" type="button" disabled={Boolean(running)} onClick={() => void scan()}>{
-          running === 'LEVEL_ONE' ? 'Running Level 1…' : running === 'LEVEL_TWO' ? 'Running Level 2…'
-            : fyers?.connected ? '⌕ Get the Pre-open Qualified Stocks' : 'Connect FYERS in Settings to get stocks'}</button>
+          running === 'LEVEL_ONE' ? 'Running Level 1…' : fyers?.connected ? '⌕ Get the Pre-open Qualified Stocks' : 'Connect FYERS in Settings to get stocks'}</button>
       </div>
     </section>
 
@@ -86,27 +107,32 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
       {!run ? <div className="screener-empty"><i>◎</i><div><b>{running === 'LEVEL_ONE' ? 'Level 1 is ranking the stocks' : 'No pre-open stocks yet'}</b><p>{running === 'LEVEL_ONE'
         ? 'The local Ollama model can take a few minutes.' : 'Select Get the Pre-open Qualified Stocks to start.'}</p></div></div>
         : <div className="engine-table"><table>
-          <thead><tr><th>Rank</th><th>Stock</th><th>Previous close</th><th>Pre-open price</th><th>Change</th><th>Auction volume</th><th>Bias</th><th>Score</th><th>Level 1 analysis</th></tr></thead>
-          <tbody>{run.stocks.map(({ rank, mover, bias, score, analysis }) => <tr key={mover.symbol}>
-            <td>{rank}</td><th scope="row">{mover.symbol}<small>{mover.side === 'GAINER' ? 'Gainer' : 'Loser'}</small></th>
+          <thead><tr><th><input type="checkbox" aria-label="Select all stocks for Level 2" checked={allSelected} disabled={Boolean(running)}
+            onChange={() => setSelected(allSelected ? [] : run.stocks.map((stock) => stock.mover.symbol))} /></th><th>Rank</th><th>Stock</th><th>Previous close</th><th>Pre-open price</th><th>Change</th><th>Auction volume</th><th>Bias</th><th>Score</th><th>Level 1 analysis</th></tr></thead>
+          <tbody>{run.stocks.map(({ rank, mover, bias, score, analysis }) => <tr key={mover.symbol} className={selected.includes(mover.symbol) ? 'selected' : ''}>
+            <td><input type="checkbox" aria-label={`Select ${mover.symbol} for Level 2`} checked={selected.includes(mover.symbol)}
+              disabled={Boolean(running)} onChange={() => toggle(mover.symbol)} /></td><td>{rank}</td><th scope="row">{mover.symbol}<small>{mover.side === 'GAINER' ? 'Gainer' : 'Loser'}</small></th>
             <td>{rupees(mover.previousClose)}</td><td>{rupees(mover.preOpenPrice)}</td>
             <td className={mover.percentChange > 0 ? 'positive' : 'negative'}>{mover.percentChange > 0 ? '+' : ''}{mover.percentChange.toFixed(2)}%</td>
             <td>{mover.auctionVolume?.toLocaleString('en-IN') ?? '—'}</td>
             <td><Direction value={bias} /></td><td><b>{score}</b></td><td className="analysis">{analysis}</td>
           </tr>)}</tbody>
         </table></div>}
+      {run && <div className="level-two-action"><p>{selected.length === 0 ? 'Select the stocks you want to send to Level 2.'
+        : `${selected.length} of ${run.stocks.length} stocks selected`}</p>
+        <button className="start-engine" type="button" disabled={Boolean(running) || selected.length === 0} onClick={() => void planScalps()}>{
+          running === 'LEVEL_TWO' ? 'Running Level 2…' : 'Run Level 2 analysis'}</button></div>}
     </section>
 
     <section className="consolidated-panel" aria-busy={running === 'LEVEL_TWO'}>
-      <div className="section-heading"><div><p className="eyebrow">STEP 3 · LEVEL 2 ANALYSIS</p><h3>Scalping plans · 9:15 to 9:45 AM</h3><p>{levelTwo
-        ? `${trades} of ${plans.length} stocks have a trade plan. Created at ${istTime(levelTwo.generatedAt)} IST. ${levelTwo.model}`
+      <div className="section-heading"><div><p className="eyebrow">STEP 3 · LEVEL 2 ANALYSIS</p><h3>Scalping plans · 9:15 to 9:45 AM</h3><p>{latest
+        ? `${trades} of ${plans.length} stocks have a trade plan. Last result at ${istTime(latest.generatedAt)} IST. ${latest.model}`
         : 'The Haiku 5.5 agent plans each scalp from the previous day’s five-minute candles and recent daily prices.'}</p></div><span>HAIKU 5.5</span></div>
-      {levelTwoError && <div className="engine-note" role="alert"><p>{levelTwoError}</p><button type="button" disabled={Boolean(running) || !levelOne || !fyers?.accountId}
-        onClick={() => void planScalps(levelOne!.runId, fyers!.accountId!)}>Try Level 2 again</button></div>}
-      {levelTwo && levelTwo.failures.length > 0 && <div className="engine-note"><p>{levelTwo.failures.length} stocks have no plan:</p>
-        <ul>{levelTwo.failures.map((failure) => <li key={failure.symbol}><b>{failure.symbol}</b> {failure.reason}</li>)}</ul></div>}
-      {!levelTwo ? !levelTwoError && <div className="screener-empty"><i>◎</i><div><b>{running === 'LEVEL_TWO' ? 'Level 2 is planning the scalps' : 'No scalping plans yet'}</b><p>{running === 'LEVEL_TWO'
-        ? 'It is reading the previous day’s candles for each stock.' : 'Level 2 starts by itself when Level 1 finishes.'}</p></div></div>
+      {queue.length > 0 && <p className="level-two-queue" role="status"><b>Analysing {queue[0]}</b>{queue.length > 1 && <span>Waiting: {queue.slice(1).join(', ')}</span>}</p>}
+      {failures.length > 0 && <div className="engine-note"><p>No plan for these stocks. They stay selected, so you can run Level 2 again.</p>
+        <ul>{failures.map((failure) => <li key={failure.symbol}><b>{failure.symbol}</b> {failure.reason}</li>)}</ul></div>}
+      {plans.length === 0 ? <div className="screener-empty"><i>◎</i><div><b>No scalping plans yet</b><p>{running === 'LEVEL_TWO'
+        ? 'Each plan appears here as soon as it is ready.' : 'Select stocks in the Level 1 ranking, then run Level 2 analysis.'}</p></div></div>
         : <div className="scalp-list">{plans.map((plan) => <article key={plan.symbol} className={plan.decision === 'NO_TRADE' ? 'no-trade' : ''}>
           <header><span>#{plan.levelOneRank}</span><h4>{plan.symbol}</h4><Direction value={plan.decision} /><small>{plan.conviction.toLowerCase()} conviction</small></header>
           {plan.decision !== 'NO_TRADE' && <dl className="scalp-prices"><div><dt>Entry</dt><dd>{rupees(plan.entry)}</dd></div><div><dt>Stop</dt><dd>{rupees(plan.stopLoss)}</dd></div><div><dt>Target</dt><dd>{rupees(plan.target)}</dd></div><div><dt>Reward : risk</dt><dd>{plan.riskReward?.toFixed(2)}</dd></div></dl>}

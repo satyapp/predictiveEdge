@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
@@ -43,9 +42,9 @@ class PreOpenScalpServiceTest {
     private FyersIntradayApprovals.DailyList approved;
     private int previousClose = 100;
     private final List<HistoricalDataRequest> historyRequests = new ArrayList<>();
-    private final List<List<StockContext>> levelTwoBatches = new CopyOnWriteArrayList<>();
+    private final List<StockContext> levelTwoStocks = new ArrayList<>();
     private Boolean sessionOpen;
-    private java.util.function.Function<String, PlanDraft> planner = symbol -> plan(symbol, Direction.LONG, "101", "100", "103");
+    private PlanDraft draft = plan(Direction.LONG, "101", "100", "103");
     private List<Selection> levelOneAnswer;
 
     @Test
@@ -106,17 +105,16 @@ class PreOpenScalpServiceTest {
     }
 
     @Test
-    void givesLevelTwoOnlyEarlierSessionsInSmallBatches() {
-        var service = service("09:12");
-        var run = service.runLevelTwo(USER, "account", service.runLevelOne(USER));
+    void givesLevelTwoOneStockWithOnlyItsEarlierSessions() {
+        ScalpPlan plan = planFirstGainer();
 
-        assertThat(run.plans()).hasSize(20);
-        assertThat(run.plans()).extracting(ScalpPlan::levelOneRank).isSorted();
-        assertThat(run.plans().getFirst().riskReward()).isEqualByComparingTo("2");
-        assertThat(levelTwoBatches).hasSize(4).allMatch(batch -> batch.size() == 5);
-        assertThat(historyRequests).allMatch(request ->
-                !request.to().isAfter(TODAY.atStartOfDay(IST).toInstant()));
-        StockContext context = levelTwoBatches.getFirst().getFirst();
+        assertThat(plan.symbol()).isEqualTo("G1");
+        assertThat(plan.riskReward()).isEqualByComparingTo("2");
+        assertThat(historyRequests).hasSize(1).allMatch(request -> request.instrument().symbol().equals("G1")
+                && !request.to().isAfter(TODAY.atStartOfDay(IST).toInstant()));
+        assertThat(levelTwoStocks).hasSize(1);
+        StockContext context = levelTwoStocks.getFirst();
+        assertThat(context.stock().mover().symbol()).isEqualTo("G1");
         assertThat(context.previousSession().date()).isEqualTo(TODAY.minusDays(1));
         assertThat(context.previousCandles()).hasSize(75);
         assertThat(context.previousCandles().getFirst().start()).isEqualTo("09:15");
@@ -127,38 +125,37 @@ class PreOpenScalpServiceTest {
 
     @Test
     void turnsInconsistentPricesIntoNoTrade() {
-        planner = symbol -> switch (symbol) {
-            case "G1" -> plan(symbol, Direction.LONG, "101", "102", "103");
-            case "G2" -> plan(symbol, Direction.SHORT, "101", "102", "103");
-            case "G3" -> plan(symbol, Direction.LONG, "200", "199", "203");
-            case "G4" -> plan(symbol, Direction.LONG, null, "99", "103");
-            default -> plan(symbol, Direction.NO_TRADE, null, null, null);
-        };
-        var service = service("09:12");
-        var run = service.runLevelTwo(USER, "account", service.runLevelOne(USER));
-        assertThat(run.plans()).allMatch(plan -> plan.decision() == Direction.NO_TRADE && plan.entry() == null);
-        assertThat(run.plans()).filteredOn(plan -> plan.trigger().startsWith("No trade. Level 2")).hasSize(4);
+        for (PlanDraft wrong : List.of(plan(Direction.LONG, "101", "102", "103"),
+                plan(Direction.SHORT, "101", "102", "103"), plan(Direction.LONG, "200", "199", "203"),
+                plan(Direction.LONG, null, "99", "103"))) {
+            draft = wrong;
+            ScalpPlan plan = planFirstGainer();
+            assertThat(plan.decision()).isEqualTo(Direction.NO_TRADE);
+            assertThat(plan.entry()).isNull();
+            assertThat(plan.trigger()).startsWith("No trade. Level 2");
+        }
     }
 
     @Test
-    void keepsTheOtherStocksWhenOneLevelTwoRequestFails() {
-        planner = symbol -> {
-            if (symbol.equals("G1")) throw new IllegalStateException("OpenRouter returned HTTP 502");
-            return plan(symbol, Direction.LONG, "101", "100", "103");
-        };
+    void refusesAStockOutsideTheRanking() {
         var service = service("09:12");
-        var run = service.runLevelTwo(USER, "account", service.runLevelOne(USER));
-        assertThat(run.plans()).hasSize(15);
-        assertThat(run.failures()).hasSize(5).allMatch(failure -> failure.reason().contains("502"));
+        var levelOne = service.runLevelOne(USER);
+        assertThatThrownBy(() -> service.runLevelTwo(USER, "account", levelOne, "OUTSIDE"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(levelTwoStocks).isEmpty();
     }
 
     @Test
     void rejectsCandlesOnADifferentPriceBasis() {
         previousClose = 200;
-        var service = service("09:12");
-        var levelOne = service.runLevelOne(USER);
-        assertThatThrownBy(() -> service.runLevelTwo(USER, "account", levelOne))
+        assertThatThrownBy(this::planFirstGainer)
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("corporate action");
+        assertThat(levelTwoStocks).isEmpty();
+    }
+
+    private ScalpPlan planFirstGainer() {
+        var service = service("09:12");
+        return service.runLevelTwo(USER, "account", service.runLevelOne(USER), "G1").plan();
     }
 
     private PreOpenScalpService service(String time) {
@@ -201,15 +198,15 @@ class PreOpenScalpServiceTest {
     private PreOpenLevelTwoPort levelTwo() {
         return new PreOpenLevelTwoPort() {
             @Override public String model() { return "openrouter:test"; }
-            @Override public List<PlanDraft> plan(LocalDate tradingDate, List<StockContext> stocks) {
-                levelTwoBatches.add(stocks);
-                return stocks.stream().map(stock -> planner.apply(stock.stock().mover().symbol())).toList();
+            @Override public PlanDraft plan(LocalDate tradingDate, StockContext stock) {
+                levelTwoStocks.add(stock);
+                return draft;
             }
         };
     }
 
-    private static PlanDraft plan(String symbol, Direction direction, String entry, String stop, String target) {
-        return new PlanDraft(symbol, direction, number(entry), number(stop), number(target), Conviction.MEDIUM,
+    private static PlanDraft plan(Direction direction, String entry, String stop, String target) {
+        return new PlanDraft(direction, number(entry), number(stop), number(target), Conviction.MEDIUM,
                 "Break of 101", "Previous high", "Gap fill");
     }
 

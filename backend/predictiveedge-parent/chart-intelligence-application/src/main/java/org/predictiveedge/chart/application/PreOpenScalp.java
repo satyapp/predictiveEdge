@@ -65,20 +65,14 @@ public final class PreOpenScalp {
     }
 
     /** One Level 2 answer before its prices are checked. Prices are null when there is no trade. */
-    public record PlanDraft(String symbol, Direction decision, BigDecimal entry, BigDecimal stopLoss,
+    public record PlanDraft(Direction decision, BigDecimal entry, BigDecimal stopLoss,
             BigDecimal target, Conviction conviction, String trigger, String rationale, String risk) { }
 
     public record ScalpPlan(int levelOneRank, String symbol, Side side, Direction decision, BigDecimal entry,
             BigDecimal stopLoss, BigDecimal target, BigDecimal riskReward, Conviction conviction, String trigger,
             String rationale, String risk, LocalDate previousSession, int previousSessionCandles) { }
 
-    public record StockFailure(String symbol, String reason) { }
-
+    /** The Level 2 result for one stock. */
     public record LevelTwoRun(LocalDate tradingDate, Instant generatedAt, String model, String windowStart,
-            String windowEnd, List<ScalpPlan> plans, List<StockFailure> failures) {
-        public LevelTwoRun {
-            plans = List.copyOf(plans);
-            failures = List.copyOf(failures);
-        }
-    }
+            String windowEnd, ScalpPlan plan) { }
 }

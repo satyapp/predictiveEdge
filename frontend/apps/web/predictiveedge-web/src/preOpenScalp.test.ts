@@ -1,24 +1,36 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { orderPlans, runPreOpenLevelOne, runPreOpenLevelTwo, ScalpPlan } from './preOpenScalp';
+import { runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo } from './preOpenScalp';
 
 vi.mock('./auth', () => ({ authenticatedFetch: (path: string, init: RequestInit) => fetch(path, init) }));
-
-const plan = (levelOneRank: number, decision: ScalpPlan['decision']) => ({ levelOneRank, decision }) as ScalpPlan;
 
 describe('pre-open scan', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('lists trades before no-trade decisions and keeps the Level 1 order', () => {
-    const plans = [plan(1, 'NO_TRADE'), plan(2, 'SHORT'), plan(3, 'NO_TRADE'), plan(4, 'LONG')];
-    expect(orderPlans(plans).map((value) => value.levelOneRank)).toEqual([2, 4, 1, 3]);
+  it('analyses the next stock only after the previous one finishes, even when it fails', async () => {
+    const events: string[] = [];
+    await runOneByOne(['INFY', 'TCS', 'SBIN'], async (symbol) => {
+      events.push(`start ${symbol}`);
+      await Promise.resolve();
+      if (symbol === 'TCS') throw new Error('failed');
+    }, (symbol, result) => events.push(`${result.status} ${symbol}`), () => true);
+    expect(events).toEqual(['start INFY', 'fulfilled INFY', 'start TCS', 'rejected TCS', 'start SBIN', 'fulfilled SBIN']);
   });
 
-  it('asks for Level 2 on the saved Level 1 run', async () => {
+  it('does not start the waiting stocks after the page is closed', async () => {
+    let open = true;
+    const started: string[] = [];
+    const onResult = vi.fn();
+    await runOneByOne(['INFY', 'TCS'], async (symbol) => { started.push(symbol); open = false; }, onResult, () => open);
+    expect(started).toEqual(['INFY']);
+    expect(onResult).not.toHaveBeenCalled();
+  });
+
+  it('asks for Level 2 on one stock of the saved Level 1 run', async () => {
     const request = vi.fn(async () => new Response('{}'));
     vi.stubGlobal('fetch', request);
-    await runPreOpenLevelTwo('token', 'run-1', 'account-1');
+    await runPreOpenLevelTwo('token', 'run-1', 'account-1', 'INFY');
     expect(request).toHaveBeenCalledWith('/api/chart-intelligence/v1/pre-open-scalps/run-1/level-two',
-      expect.objectContaining({ method: 'POST', body: '{"brokerAccountId":"account-1"}' }));
+      expect.objectContaining({ method: 'POST', body: '{"brokerAccountId":"account-1","symbol":"INFY"}' }));
   });
 
   it('shows the reason sent by the server', async () => {

@@ -51,22 +51,27 @@ export type PreOpenLevelTwoRun = {
   model: string;
   windowStart: string;
   windowEnd: string;
-  plans: ScalpPlan[];
-  failures: { symbol: string; reason: string }[];
+  plan: ScalpPlan;
 };
 
 export const runPreOpenLevelOne = (accessToken: string) =>
   post<{ runId: string; run: PreOpenLevelOneRun }>(accessToken, '');
 
-export const runPreOpenLevelTwo = (accessToken: string, runId: string, brokerAccountId: string) =>
+export const runPreOpenLevelTwo = (accessToken: string, runId: string, brokerAccountId: string, symbol: string) =>
   post<{ levelOneRunId: string; run: PreOpenLevelTwoRun }>(
-    accessToken, `/${encodeURIComponent(runId)}/level-two`, { brokerAccountId });
+    accessToken, `/${encodeURIComponent(runId)}/level-two`, { brokerAccountId, symbol });
 
-/** Trades come before no-trade decisions. Each group keeps its Level 1 order. */
-export function orderPlans(plans: ScalpPlan[]) {
-  return [...plans].sort((left, right) =>
-    Number(left.decision === 'NO_TRADE') - Number(right.decision === 'NO_TRADE')
-    || left.levelOneRank - right.levelOneRank);
+/**
+ * Analyses the stocks one after another and reports each result as soon as it is ready. A failed stock does not stop
+ * the ones behind it. Stocks that are still waiting are skipped once {@link isActive} returns false.
+ */
+export async function runOneByOne<T>(symbols: string[], analyze: (symbol: string) => Promise<T>,
+  onResult: (symbol: string, result: PromiseSettledResult<T>) => void, isActive: () => boolean) {
+  for (const symbol of symbols) {
+    if (!isActive()) return;
+    const [result] = await Promise.allSettled([analyze(symbol)]);
+    if (isActive()) onResult(symbol, result);
+  }
 }
 
 async function post<T>(accessToken: string, path: string, body?: object) {

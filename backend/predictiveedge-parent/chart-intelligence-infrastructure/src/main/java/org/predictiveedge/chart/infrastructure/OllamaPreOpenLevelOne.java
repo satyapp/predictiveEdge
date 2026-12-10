@@ -1,0 +1,112 @@
+package org.predictiveedge.chart.infrastructure;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import org.predictiveedge.chart.application.PreOpenLevelOnePort;
+import org.predictiveedge.chart.application.PreOpenScalp.Direction;
+import org.predictiveedge.chart.application.PreOpenScalp.Mover;
+import org.predictiveedge.chart.application.PreOpenScalp.Selection;
+
+/** Level 1 agent for the pre-open scan. It always uses the local Ollama model, whatever provider Level 1 uses elsewhere. */
+final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
+    /** The request needs about 5,000 tokens. A larger context only takes memory, which slows a local model down. */
+    static final int MAXIMUM_CONTEXT_TOKENS = 8192;
+    /** A local model without a GPU writes about ten tokens a second, so the answer has to stay short. */
+    private static final int MAXIMUM_OUTPUT_TOKENS = 3072;
+    private static final BigDecimal RUPEES_PER_LAKH = BigDecimal.valueOf(100_000);
+    private static final String SYSTEM = """
+            You are PredictiveEdge's Level 1 pre-open analyst for NSE stocks. You receive the largest pre-open gainers
+            and losers of the Nifty 500. From each list select the strongest candidates for an intraday scalp between
+            9:15 and 9:45 AM IST, and leave out the weakest.
+
+            Compare the rows with each other before you choose. The rows are sorted by size of move, which is not the
+            order of quality:
+            - A higher tradedValueLakh than the other rows is better. A very low tradedValueLakh is a reason to leave
+              the stock out. When it is "na", compare the stocks on price only.
+            - A gap between 1.5 and 6 percent is easier to trade than a gap above 8 percent, which often reverses.
+
+            bias is the direction you expect in the window: LONG, SHORT or NO_TRADE. A gainer can be SHORT and a loser
+            can be LONG when the gap looks stretched.
+            score is setup strength from 0 to 100, not a probability. Use the full range and give different stocks
+            different scores.
+            analysis is one sentence of at most 20 words. It must quote the stock's percentChange and, unless it is
+            "na", its tradedValueLakh, and say why the stock was chosen.
+            Use only the supplied numbers. Never invent news, prices or levels. Use each symbol once.
+            """;
+
+    private final ObjectMapper json;
+    private final StructuredChatCompletionTransport transport;
+    private final String model;
+
+    OllamaPreOpenLevelOne(ObjectMapper json, StructuredChatCompletionTransport transport, String model) {
+        this.json = Objects.requireNonNull(json);
+        this.transport = Objects.requireNonNull(transport);
+        this.model = Objects.requireNonNull(model);
+    }
+
+    @Override public String model() { return transport.provider() + ":" + model; }
+
+    @Override
+    public List<Selection> select(List<Mover> gainers, int gainerCount, List<Mover> losers, int loserCount) {
+        ObjectNode schema = json.createObjectNode().put("type", "object").put("additionalProperties", false);
+        ObjectNode properties = schema.putObject("properties");
+        var required = schema.putArray("required");
+        var prompt = new StringBuilder("Select " + gainerCount + " gainers and " + loserCount + " losers.\n");
+        // Separate lists make the output format enforce the split. With one list, a small model returned only gainers.
+        addSide("gainers", gainers, gainerCount, properties, required, prompt);
+        addSide("losers", losers, loserCount, properties, required, prompt);
+        try {
+            JsonNode answer = json.readTree(
+                    transport.complete(model, SYSTEM, prompt.toString(), schema, MAXIMUM_OUTPUT_TOKENS));
+            var selections = new ArrayList<Selection>();
+            answer.path("gainers").forEach(row -> selections.add(selection(row)));
+            answer.path("losers").forEach(row -> selections.add(selection(row)));
+            return List.copyOf(selections);
+        } catch (JsonProcessingException | IllegalArgumentException failure) {
+            throw new IllegalStateException("Ollama returned an invalid Level 1 ranking", failure);
+        }
+    }
+
+    private static void addSide(String name, List<Mover> movers, int count, ObjectNode properties,
+            com.fasterxml.jackson.databind.node.ArrayNode required, StringBuilder prompt) {
+        if (count == 0) return;
+        required.add(name);
+        ObjectNode list = properties.putObject(name).put("type", "array").put("minItems", count).put("maxItems", count);
+        ObjectNode item = list.putObject("items").put("type", "object").put("additionalProperties", false);
+        ObjectNode fields = item.putObject("properties");
+        var symbols = fields.putObject("symbol").put("type", "string").putArray("enum");
+        movers.forEach(mover -> symbols.add(mover.symbol()));
+        fields.putObject("analysis").put("type", "string");
+        var directions = fields.putObject("bias").put("type", "string").putArray("enum");
+        for (Direction direction : Direction.values()) directions.add(direction.name());
+        fields.putObject("score").put("type", "integer").put("minimum", 0).put("maximum", 100);
+        item.putArray("required").add("symbol").add("analysis").add("bias").add("score");
+
+        prompt.append('\n').append(name.toUpperCase(java.util.Locale.ROOT))
+                .append("\nsymbol,previousClose,preOpenPrice,percentChange,tradedValueLakh\n");
+        movers.forEach(mover -> prompt.append(String.join(",", mover.symbol(), mover.previousClose().toPlainString(),
+                mover.preOpenPrice().toPlainString(), mover.percentChange().toPlainString(), tradedValue(mover)))
+                .append('\n'));
+    }
+
+    private static String tradedValue(Mover mover) {
+        return mover.auctionVolume() == null ? "na" : mover.preOpenPrice()
+                .multiply(BigDecimal.valueOf(mover.auctionVolume()))
+                .divide(RUPEES_PER_LAKH, 1, RoundingMode.HALF_UP).toPlainString();
+    }
+
+    private static Selection selection(JsonNode row) {
+        String analysis = row.path("analysis").asText().strip();
+        if (analysis.isEmpty() || !row.path("score").isNumber())
+            throw new IllegalArgumentException("A Level 1 selection is incomplete");
+        return new Selection(row.path("symbol").asText(), Direction.valueOf(row.path("bias").asText()),
+                Math.clamp(row.path("score").asInt(), 0, 100), analysis);
+    }
+}

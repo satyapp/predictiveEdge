@@ -26,9 +26,10 @@ provider.
 
 - Level 1 always uses the `PE_OLLAMA_*` model and endpoint. It picks 20 stocks from the largest Nifty 500 pre-open
   gainers and losers.
-- Level 2 always uses OpenRouter with `PE_OPENROUTER_PRE_OPEN_LEVEL2_MODEL`. It plans a 9:15 to 9:45 AM IST scalp per
-  stock from the previous session's five-minute candles and earlier daily summaries. It makes one paid request for
-  every five stocks, and it needs `OPENROUTER_API_KEY`.
+- Level 2 always uses OpenRouter with `PE_OPENROUTER_PRE_OPEN_LEVEL2_MODEL`, and it needs `OPENROUTER_API_KEY`. It runs
+  only when the user selects stocks in the Level 1 ranking and starts it. The selected stocks go one at a time,
+  with one paid request per stock. Each request plans a 9:15 to 9:45 AM IST scalp from that stock's previous-session
+  five-minute candles and earlier daily summaries.
 
 The scan needs a connected FYERS account, and prices are final from 9:08 AM IST.
 

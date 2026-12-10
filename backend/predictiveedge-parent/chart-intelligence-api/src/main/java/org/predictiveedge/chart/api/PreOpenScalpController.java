@@ -19,7 +19,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Runs the Nifty 500 pre-open scan. Each level is saved in analysis history, and Level 2 reads the saved Level 1 run. */
+/**
+ * Runs the Nifty 500 pre-open scan. Each level is saved in analysis history. A Level 2 request plans one stock of a
+ * saved Level 1 run.
+ */
 @RestController
 @RequestMapping("/api/chart-intelligence/v1/pre-open-scalps")
 public class PreOpenScalpController {
@@ -57,10 +60,11 @@ public class PreOpenScalpController {
         } catch (JsonProcessingException failure) {
             throw new IllegalStateException("The saved pre-open Level 1 run is invalid", failure);
         }
-        LevelTwoRun run = service.runLevelTwo(identity.user().id(), request.brokerAccountId(), levelOne);
+        LevelTwoRun run = service.runLevelTwo(identity.user().id(), request.brokerAccountId(), levelOne,
+                request.symbol());
         var response = new LevelTwoResponse(runId, run);
         history.record(identity.user().id(), CATEGORY, LEVEL_TWO, SOURCE, serialize(response), run.tradingDate(),
-                run.plans().size(), run.model(), response);
+                1, run.model(), response);
         return response;
     }
 
@@ -76,7 +80,7 @@ public class PreOpenScalpController {
         }
     }
 
-    public record LevelTwoRequest(@NotBlank String brokerAccountId) { }
+    public record LevelTwoRequest(@NotBlank String brokerAccountId, @NotBlank String symbol) { }
 
     public record LevelOneResponse(UUID runId, LevelOneRun run) { }
 
