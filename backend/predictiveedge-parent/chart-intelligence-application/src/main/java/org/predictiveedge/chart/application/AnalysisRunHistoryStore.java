@@ -24,8 +24,8 @@ public interface AnalysisRunHistoryStore {
 
     Optional<StoredAnalysisRun> findLatest(UUID userId, LocalDate date, String resultKind);
 
-    /** Returns the newest saved plan for each stock of one pre-open Level 1 run. */
-    List<StoredAnalysisRun> findPreOpenPlans(UUID userId, LocalDate date, UUID levelOneRunId);
+    /** Returns every run of this kind on the date, newest first. */
+    List<StoredAnalysisRun> findAll(UUID userId, LocalDate date, String resultKind);
 
     record CompletedLevelTwo(String category, String symbol, String resultJson) { }
 

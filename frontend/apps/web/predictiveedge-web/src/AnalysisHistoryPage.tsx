@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react';
-import { AnalysisHistoryDetail, AnalysisHistorySummary, loadAnalysisHistory, loadAnalysisHistoryDetail } from './analysisHistory';
+import { AnalysisHistoryDetail, AnalysisHistorySummary, loadAnalysisHistory, loadAnalysisHistoryDetail, SavedPreOpenLevelTwo } from './analysisHistory';
 import { LevelTwoDetails } from './LevelTwoDetails';
-import type { PreOpenLevelTwoRun } from './preOpenScalp';
 
-function PreOpenPlan({ run, onOpenLevelOne }: { run: PreOpenLevelTwoRun; onOpenLevelOne: () => void }) {
-  const { plan } = run;
+function PreOpenPlans({ report, onOpenLevelOne }: { report: SavedPreOpenLevelTwo; onOpenLevelOne: (runId: string) => void }) {
+  const { run } = report;
+  const plans = 'plan' in run ? [run.plan] : run.plans;
   return <>
-    <h3>Level 2 · {plan.symbol} · {plan.decision.replace('_', ' ')}</h3>
-    <p>Scalping window {run.windowStart} to {run.windowEnd} IST</p>
-    {plan.decision !== 'NO_TRADE' && <p>Entry ₹{plan.entry} · Stop ₹{plan.stopLoss} · Target ₹{plan.target} · Reward : risk {plan.riskReward}</p>}
-    <p>Trigger: {plan.trigger}</p><p>Why: {plan.rationale}</p><p>Risk: {plan.risk}</p>
-    <button className="aw-secondary" onClick={onOpenLevelOne}>Open source Level 1 analysis</button>
+    {plans.map((plan) => <article key={plan.symbol}>
+      <h3>Level 2 · {plan.symbol} · {plan.decision.replace('_', ' ')}</h3>
+      <p>Scalping window {run.windowStart} to {run.windowEnd} IST</p>
+      {plan.decision !== 'NO_TRADE' && <p>Entry ₹{plan.entry} · Stop ₹{plan.stopLoss} · Target ₹{plan.target} · Reward : risk {plan.riskReward}</p>}
+      <p>Trigger: {plan.trigger}</p><p>Why: {plan.rationale}</p><p>Risk: {plan.risk}</p>
+    </article>)}
+    <button className="aw-secondary" onClick={() => onOpenLevelOne(report.levelOneRunId)}>Open source Level 1 analysis</button>
   </>;
 }
 
@@ -102,8 +104,7 @@ export function AnalysisHistoryPage({ accessToken }: { accessToken: string }) {
             <h4>#{rank} {mover.symbol} · {bias.replace('_', ' ')}</h4>
             <p>Pre-open ₹{mover.preOpenPrice} ({mover.percentChange}%) · Score {score}</p><p>{analysis}</p>
           </article>)}
-        </> : 'run' in detail.result && detail.result.run.plan ? <PreOpenPlan run={detail.result.run}
-          onOpenLevelOne={() => { if ('run' in detail.result) setRunId(detail.result.levelOneRunId); }} />
+        </> : 'run' in detail.result ? <PreOpenPlans report={detail.result} onOpenLevelOne={setRunId} />
         : 'ollama' in detail.result && detail.result.ollama ? <>
           <h3>Level 1</h3><p>{detail.result.ollama.overview}</p>
           {detail.result.ollama.candidates.map(candidate => <article key={candidate.symbol}>

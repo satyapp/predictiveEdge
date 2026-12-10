@@ -2,7 +2,7 @@ import { authenticatedFetch } from './auth';
 
 import { MarketScreenAnalysisResponse } from './marketScreens';
 import { PreOpenAnalysisResponse } from './preopen';
-import type { PreOpenLevelOneRun, PreOpenLevelTwoRun } from './preOpenScalp';
+import type { PreOpenLevelOneRun, PreOpenLevelTwoRun, ScalpPlan } from './preOpenScalp';
 import type { LegacyLevelOneFiaReview, LevelOneFiaReview } from './LevelOneFiaReviewCard';
 
 export type AnalysisHistorySummary = {
@@ -20,7 +20,7 @@ export type AnalysisHistorySummary = {
 
 export type AnalysisHistoryDetail = AnalysisHistorySummary & {
   result: PreOpenAnalysisResponse | MarketScreenAnalysisResponse | SavedLevelTwoReview | LevelOneFiaReview | LegacyLevelOneFiaReview
-    | PreOpenLevelOneRun | { levelOneRunId: string; run: PreOpenLevelTwoRun };
+    | PreOpenLevelOneRun | SavedPreOpenLevelTwo;
 };
 
 export type LevelTwoReview = {
@@ -33,6 +33,9 @@ export type LevelTwoReview = {
   risks: string[];
 };
 
+/** Older versions saved the plans of all selected stocks in one report. */
+export type SavedPreOpenLevelTwo = { levelOneRunId: string;
+  run: PreOpenLevelTwoRun | (Omit<PreOpenLevelTwoRun, 'plan'> & { plans: ScalpPlan[] }) };
 type SavedLevelTwoReview = { levelOneRunId: string; symbols: string[]; review: LevelTwoReview; fiaReasoning?: string; backtestResult?: string };
 
 export type CompletedLevelTwo = { category: string; symbol: string; result: SavedLevelTwoReview };

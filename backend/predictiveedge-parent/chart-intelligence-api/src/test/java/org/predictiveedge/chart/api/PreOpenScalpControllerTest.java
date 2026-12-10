@@ -9,16 +9,20 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.predictiveedge.chart.api.PreOpenScalpController.LEVEL_ONE;
+import static org.predictiveedge.chart.api.PreOpenScalpController.LEVEL_TWO;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.predictiveedge.chart.api.PreOpenScalpController.LevelTwoResponse;
 import org.predictiveedge.chart.application.AnalysisRunHistoryStore;
 import org.predictiveedge.chart.application.AnalysisRunHistoryStore.StoredAnalysisRun;
 import org.predictiveedge.chart.application.PreOpenScalp;
@@ -57,22 +61,60 @@ class PreOpenScalpControllerTest {
     }
 
     @Test
-    void restoresTodaysRunWithItsSavedPlans() throws Exception {
-        when(identity.user().id()).thenReturn(user);
-        when(service.tradingDate()).thenReturn(TODAY);
+    void restoresTheNewestPlanOfEachStock() throws Exception {
         UUID runId = UUID.randomUUID();
-        var plan = new PreOpenScalp.ScalpPlan(1, "INFY", PreOpenScalp.Side.GAINER, PreOpenScalp.Direction.NO_TRADE,
-                null, null, null, null, PreOpenScalp.Conviction.LOW, "None", "Levels conflict", "Gap fill",
-                TODAY.minusDays(1), 75);
-        var levelTwo = new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test", "09:15", "10:00", plan);
-        when(store.findLatest(user, TODAY, PreOpenScalpController.LEVEL_ONE))
-                .thenReturn(Optional.of(saved(runId, PreOpenScalpController.LEVEL_ONE, levelOne())));
-        when(store.findPreOpenPlans(user, TODAY, runId)).thenReturn(List.of(saved(UUID.randomUUID(),
-                PreOpenScalpController.LEVEL_TWO, new PreOpenScalpController.LevelTwoResponse(runId, levelTwo))));
+        restoring(runId, saved(LEVEL_TWO, oneStock(runId, "TCS", 3)), saved(LEVEL_TWO, oneStock(runId, "INFY", 2)),
+                saved(LEVEL_TWO, oneStock(runId, "INFY", 1)));
 
         var restored = controller.latest(identity).getBody();
 
-        assertThat(restored).isEqualTo(new PreOpenScalpController.SavedScan(runId, levelOne(), List.of(levelTwo)));
+        assertThat(restored.runId()).isEqualTo(runId);
+        assertThat(restored.run()).isEqualTo(levelOne());
+        assertThat(restored.plans()).containsExactly(oneStock(runId, "TCS", 3), oneStock(runId, "INFY", 2));
+    }
+
+    @Test
+    void restoresPlansThatAnOlderVersionSavedInOneReport() throws Exception {
+        UUID runId = UUID.randomUUID();
+        restoring(runId, saved(LEVEL_TWO, oneStock(runId, "INFY", 2)), saved(LEVEL_TWO, Map.of("levelOneRunId", runId,
+                "run", Map.of("tradingDate", TODAY, "generatedAt", Instant.EPOCH, "model", "openrouter:test",
+                        "windowStart", "09:15", "windowEnd", "10:00", "failures", List.of(),
+                        "plans", List.of(plan("INFY", 1), plan("TCS", 1))))));
+
+        assertThat(controller.latest(identity).getBody().plans())
+                .containsExactly(oneStock(runId, "INFY", 2), oneStock(runId, "TCS", 1));
+    }
+
+    @Test
+    void keepsThePlansOfTheEarlierScanUntilTheNewOneIsPlanned() throws Exception {
+        UUID earlier = UUID.randomUUID();
+        UUID oldest = UUID.randomUUID();
+        UUID newest = UUID.randomUUID();
+        restoring(newest, saved(LEVEL_TWO, Map.of("levelOneRunId", newest, "run", Map.of("plans", List.of()))),
+                saved(LEVEL_TWO, oneStock(earlier, "INFY", 2)), saved(LEVEL_TWO, oneStock(oldest, "TCS", 1)));
+
+        var restored = controller.latest(identity).getBody();
+
+        assertThat(restored.runId()).isEqualTo(newest);
+        assertThat(restored.plans()).containsExactly(oneStock(earlier, "INFY", 2));
+    }
+
+    private void restoring(UUID runId, StoredAnalysisRun... levelTwoNewestFirst) throws Exception {
+        when(identity.user().id()).thenReturn(user);
+        when(service.tradingDate()).thenReturn(TODAY);
+        when(store.findLatest(user, TODAY, LEVEL_ONE)).thenReturn(Optional.of(saved(runId, LEVEL_ONE, levelOne())));
+        when(store.findAll(user, TODAY, LEVEL_TWO)).thenReturn(List.of(levelTwoNewestFirst));
+    }
+
+    private static LevelTwoResponse oneStock(UUID runId, String symbol, int rank) {
+        return new LevelTwoResponse(runId, new PreOpenScalp.LevelTwoRun(TODAY, Instant.EPOCH, "openrouter:test",
+                "09:15", "10:00", plan(symbol, rank)));
+    }
+
+    private static PreOpenScalp.ScalpPlan plan(String symbol, int rank) {
+        return new PreOpenScalp.ScalpPlan(rank, symbol, PreOpenScalp.Side.GAINER, PreOpenScalp.Direction.NO_TRADE,
+                null, null, null, null, PreOpenScalp.Conviction.LOW, "None", "Levels conflict", "Gap fill",
+                TODAY.minusDays(1), 75);
     }
 
     @Test
@@ -81,6 +123,10 @@ class PreOpenScalpControllerTest {
         when(service.tradingDate()).thenReturn(TODAY);
         when(store.findLatest(any(), any(), any())).thenReturn(Optional.empty());
         assertThat(controller.latest(identity).getStatusCode().value()).isEqualTo(204);
+    }
+
+    private StoredAnalysisRun saved(String kind, Object result) throws Exception {
+        return saved(UUID.randomUUID(), kind, result);
     }
 
     private StoredAnalysisRun saved(UUID runId, String kind, Object result) throws Exception {

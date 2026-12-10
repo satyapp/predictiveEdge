@@ -111,17 +111,14 @@ public final class JdbcAnalysisRunHistoryStore implements AnalysisRunHistoryStor
     }
 
     @Override
-    public List<StoredAnalysisRun> findPreOpenPlans(UUID userId, LocalDate date, UUID levelOneRunId) {
+    public List<StoredAnalysisRun> findAll(UUID userId, LocalDate date, String resultKind) {
         return jdbc.query("""
-                select distinct on (result_json#>>'{run,plan,symbol}')
-                       run_id,user_id,category,result_kind,file_name,source_sha256,trading_date,
+                select run_id,user_id,category,result_kind,file_name,source_sha256,trading_date,
                        candidate_count,stage_one_model,created_at,result_json::text
                 from chart_intelligence.analysis_run
-                where user_id=? and trading_date=? and result_kind='PRE_OPEN_SCALP_LEVEL_TWO'
-                  and result_json->>'levelOneRunId'=?
-                  and result_json#>>'{run,plan,symbol}' is not null
-                order by result_json#>>'{run,plan,symbol}', created_at desc, run_id desc
-                """, this::mapRun, userId, date, levelOneRunId.toString());
+                where user_id=? and trading_date=? and result_kind=?
+                order by created_at desc, run_id desc
+                """, this::mapRun, userId, date, resultKind);
     }
 
     @Override

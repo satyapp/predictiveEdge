@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadLatestPreOpenScan, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo } from './preOpenScalp';
+import { loadLatestPreOpenScan, PreOpenLevelTwoResult, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, withResult } from './preOpenScalp';
 
 vi.mock('./auth', () => ({ authenticatedFetch: (path: string, init: RequestInit) => fetch(path, init) }));
 
@@ -31,6 +31,15 @@ describe('pre-open scan', () => {
     await runPreOpenLevelTwo('token', 'run-1', 'account-1', 'INFY');
     expect(request).toHaveBeenCalledWith('/api/chart-intelligence/v1/pre-open-scalps/run-1/level-two',
       expect.objectContaining({ method: 'POST', body: '{"brokerAccountId":"account-1","symbol":"INFY"}' }));
+  });
+
+  it('replaces the plans of an earlier scan with the first plan of the new one', () => {
+    const result = (levelOneRunId: string, symbol: string) =>
+      ({ levelOneRunId, run: { plan: { symbol } } }) as PreOpenLevelTwoResult;
+    const first = withResult([result('old', 'TCS'), result('old', 'WIPRO')], result('new', 'INFY'));
+    expect(first).toEqual([result('new', 'INFY')]);
+    expect(withResult(withResult(first, result('new', 'TCS')), result('new', 'INFY')))
+      .toEqual([result('new', 'TCS'), result('new', 'INFY')]);
   });
 
   it('returns nothing to restore when the scan has not run today', async () => {

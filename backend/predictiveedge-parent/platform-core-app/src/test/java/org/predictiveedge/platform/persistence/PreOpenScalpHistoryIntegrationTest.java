@@ -39,32 +39,26 @@ class PreOpenScalpHistoryIntegrationTest {
     }
 
     @Test
-    void restoresTheNewestRunOfTheDayAndTheNewestPlanPerStock() {
-        save(USER, TODAY.minusDays(1), LEVEL_ONE, 9, "{}");
-        UUID earlier = save(USER, TODAY, LEVEL_ONE, 1, "{}");
-        UUID latest = save(USER, TODAY, LEVEL_ONE, 2, "{}");
-        save(UUID.randomUUID(), TODAY, LEVEL_ONE, 8, "{}");
-        save(USER, TODAY, LEVEL_TWO, 3, plan(earlier, "INFY"));
-        save(USER, TODAY, LEVEL_TWO, 4, plan(latest, "INFY"));
-        UUID newestInfy = save(USER, TODAY, LEVEL_TWO, 5, plan(latest, "INFY"));
-        UUID tcs = save(USER, TODAY, LEVEL_TWO, 6, plan(latest, "TCS"));
-        save(USER, TODAY, LEVEL_TWO, 7, "{\"levelOneRunId\":\"" + latest + "\",\"run\":{\"plans\":[]}}");
+    void findsTheRunsOfOneUserAndDayNewestFirst() {
+        save(USER, TODAY.minusDays(1), LEVEL_ONE, 9);
+        save(USER, TODAY, LEVEL_ONE, 1);
+        UUID latest = save(USER, TODAY, LEVEL_ONE, 2);
+        save(UUID.randomUUID(), TODAY, LEVEL_ONE, 8);
+        UUID older = save(USER, TODAY, LEVEL_TWO, 3);
+        UUID newer = save(USER, TODAY, LEVEL_TWO, 4);
+        save(UUID.randomUUID(), TODAY, LEVEL_TWO, 5);
 
         assertThat(store.findLatest(USER, TODAY, LEVEL_ONE)).get()
                 .extracting(StoredAnalysisRun::runId).isEqualTo(latest);
-        assertThat(store.findPreOpenPlans(USER, TODAY, latest)).extracting(StoredAnalysisRun::runId)
-                .containsExactly(newestInfy, tcs);
+        assertThat(store.findAll(USER, TODAY, LEVEL_TWO)).extracting(StoredAnalysisRun::runId)
+                .containsExactly(newer, older);
         assertThat(store.findLatest(USER, TODAY.plusDays(1), LEVEL_ONE)).isEmpty();
     }
 
-    private static String plan(UUID levelOneRunId, String symbol) {
-        return "{\"levelOneRunId\":\"" + levelOneRunId + "\",\"run\":{\"plan\":{\"symbol\":\"" + symbol + "\"}}}";
-    }
-
-    private static UUID save(UUID user, LocalDate date, String kind, int second, String result) {
+    private static UUID save(UUID user, LocalDate date, String kind, int second) {
         UUID runId = UUID.randomUUID();
         store.append(new StoredAnalysisRun(runId, user, "Pre-open Scalp", kind, "file", "0".repeat(64), date, 1,
-                "model", Instant.parse("2026-12-10T03:40:00Z").plusSeconds(second), result));
+                "model", Instant.parse("2026-12-10T03:40:00Z").plusSeconds(second), "{}"));
         return runId;
     }
 }

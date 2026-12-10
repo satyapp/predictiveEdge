@@ -32,7 +32,7 @@ provider.
   five-minute candles and earlier daily summaries.
 
 The scan needs a connected FYERS account, and prices are final from 9:08 AM IST. The page restores the day's latest
-Level 1 run with its Level 2 plans until the user runs the scan again. Every run stays in Analysis History.
+Level 1 run and latest Level 2 plans. Plans from an earlier scan stay until Level 2 runs on the new ranking. Every run stays in Analysis History.
 
 ### Level 1 system prompt override
 

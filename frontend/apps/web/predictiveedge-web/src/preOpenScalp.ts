@@ -56,11 +56,14 @@ export type PreOpenLevelTwoRun = {
   plan: ScalpPlan;
 };
 
+/** A Level 2 result with the Level 1 run it was planned from. */
+export type PreOpenLevelTwoResult = { levelOneRunId: string; run: PreOpenLevelTwoRun };
+
 export const runPreOpenLevelOne = (accessToken: string) =>
   post<{ runId: string; run: PreOpenLevelOneRun }>(accessToken, '');
 
 export const runPreOpenLevelTwo = (accessToken: string, runId: string, brokerAccountId: string, symbol: string) =>
-  post<{ levelOneRunId: string; run: PreOpenLevelTwoRun }>(
+  post<PreOpenLevelTwoResult>(
     accessToken, `/${encodeURIComponent(runId)}/level-two`, { brokerAccountId, symbol });
 
 /**
@@ -76,13 +79,17 @@ export async function runOneByOne<T>(symbols: string[], analyze: (symbol: string
   }
 }
 
-/** Today's newest Level 1 run with the Level 2 plans saved for it, or null when the scan has not run today. */
+/** Today's newest Level 1 run and newest Level 2 plans, or null when the scan has not run today. */
 export async function loadLatestPreOpenScan(accessToken: string) {
   const response = await authenticatedFetch(`${ENDPOINT}/latest`, { headers: { Authorization: `Bearer ${accessToken}` } });
   if (response.status === 204) return null;
   if (!response.ok) throw await failure(response);
-  return response.json() as Promise<{ runId: string; run: PreOpenLevelOneRun; plans: PreOpenLevelTwoRun[] }>;
+  return response.json() as Promise<{ runId: string; run: PreOpenLevelOneRun; plans: PreOpenLevelTwoResult[] }>;
 }
+
+/** Adds a result. It replaces the stock's previous plan and every plan made from another Level 1 run. */
+export const withResult = (results: PreOpenLevelTwoResult[], next: PreOpenLevelTwoResult) => [...results.filter((value) =>
+  value.levelOneRunId === next.levelOneRunId && value.run.plan.symbol !== next.run.plan.symbol), next];
 
 async function post<T>(accessToken: string, path: string, body?: object) {
   const response = await authenticatedFetch(`${ENDPOINT}${path}`, {

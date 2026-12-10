@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { AuthSession } from './auth';
 import { FyersConnectionStatus, loadFyersConnection } from './fyers';
 import {
-  loadLatestPreOpenScan, PreOpenLevelOneRun, PreOpenLevelTwoRun, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo,
-  ScalpDirection,
+  loadLatestPreOpenScan, PreOpenLevelOneRun, PreOpenLevelTwoResult, runOneByOne, runPreOpenLevelOne,
+  runPreOpenLevelTwo, ScalpDirection, withResult,
 } from './preOpenScalp';
 import './intraday-opportunity-engine.css';
 
@@ -21,7 +21,7 @@ function Direction({ value }: { value: ScalpDirection }) {
 export function IntradayOpportunityEngine({ session }: { session: AuthSession }) {
   const [fyers, setFyers] = useState<FyersConnectionStatus>();
   const [levelOne, setLevelOne] = useState<{ runId: string; run: PreOpenLevelOneRun }>();
-  const [results, setResults] = useState<PreOpenLevelTwoRun[]>([]);
+  const [results, setResults] = useState<PreOpenLevelTwoResult[]>([]);
   const [failures, setFailures] = useState<{ symbol: string; reason: string }[]>([]);
   /** Stocks sent to Level 2 that have no result yet. The first one is being analysed. */
   const [queue, setQueue] = useState<string[]>([]);
@@ -58,7 +58,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     });
   }, [session.accessToken]);
 
-  /** The previous results stay on the page until the new Level 1 run is ready. */
+  /** The previous ranking stays until the new one is ready. Level 2 plans stay until new ones replace them. */
   async function scan() {
     if (!fyers?.connected) return setNotice('Connect FYERS in Settings before you run the pre-open scan.');
     if (!fyers.accountId) return setNotice('Reconnect FYERS in Settings because its account identity is unavailable.');
@@ -66,7 +66,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     setNotice(''); setRunning('LEVEL_ONE');
     try {
       const next = await runPreOpenLevelOne(session.accessToken);
-      setLevelOne(next); setResults([]); setFailures([]); setSelected([]);
+      setLevelOne(next); setFailures([]); setSelected([]);
     } catch (failure) { setNotice(message(failure, 'The pre-open scan failed.')); }
     finally { setRunning(undefined); }
   }
@@ -84,7 +84,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
           setFailures((current) => [...current, { symbol, reason: message(result.reason, 'Level 2 analysis failed.') }]);
           return;
         }
-        setResults((current) => [...current.filter((value) => value.plan.symbol !== symbol), result.value.run]);
+        setResults((current) => withResult(current, result.value));
         setSelected((current) => current.filter((value) => value !== symbol));
       }, () => open.current);
     if (open.current) setRunning(undefined);
@@ -95,9 +95,11 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
 
   const run = levelOne?.run;
   const allSelected = run !== undefined && selected.length === run.stocks.length;
-  const plans = results.map((result) => result.plan).sort((left, right) => left.levelOneRank - right.levelOneRank);
-  const trades = plans.filter((plan) => plan.decision !== 'NO_TRADE').length;
-  const latest = results.at(-1);
+  const scalps = results.map((result) => result.run).sort((left, right) => left.plan.levelOneRank - right.plan.levelOneRank);
+  const trades = scalps.filter(({ plan }) => plan.decision !== 'NO_TRADE').length;
+  const latest = scalps.reduce<typeof scalps[number] | undefined>((last, scalp) =>
+    last && last.generatedAt >= scalp.generatedAt ? last : scalp, undefined);
+  const fromEarlierScan = results.some((result) => result.levelOneRunId !== levelOne?.runId);
 
   return <section className="intraday-engine">
     <div className="intraday-title"><div><p className="eyebrow">NIFTY 500 · PRE-OPEN RESEARCH</p><h2>Intraday Screener</h2><p>Find the top pre-open gainers and losers, then plan scalps for the first 45 minutes of trading.</p></div><span>RESEARCH · NO AUTO-EXECUTION</span></div>
@@ -143,18 +145,19 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
 
     <section className="consolidated-panel" aria-busy={running === 'LEVEL_TWO'}>
       <div className="section-heading"><div><p className="eyebrow">STEP 3 · LEVEL 2 ANALYSIS</p><h3>Scalping plans · 9:15 to 10:00 AM</h3><p>{latest
-        ? `${trades} of ${plans.length} stocks have a trade plan. Last result at ${istTime(latest.generatedAt)} IST. ${latest.model}`
+        ? `${trades} of ${scalps.length} stocks have a trade plan. Last result at ${istTime(latest.generatedAt)} IST. ${latest.model}`
         : 'The Haiku 5.5 agent plans each scalp from the previous day’s five-minute candles and recent daily prices.'}</p></div><span>HAIKU 5.5</span></div>
       {queue.length > 0 && <p className="level-two-queue" role="status"><b>Analysing {queue[0]}</b>{queue.length > 1 && <span>Waiting: {queue.slice(1).join(', ')}</span>}</p>}
       {failures.length > 0 && <div className="engine-note"><p>No plan for these stocks. They stay selected, so you can run Level 2 again.</p>
         <ul>{failures.map((failure) => <li key={failure.symbol}><b>{failure.symbol}</b> {failure.reason}</li>)}</ul></div>}
-      {plans.length === 0 ? <div className="screener-empty"><i>◎</i><div><b>No scalping plans yet</b><p>{running === 'LEVEL_TWO'
+      {fromEarlierScan && <p className="engine-note">These plans and their ranks are from an earlier scan today. They stay here until you run Level 2 on the new ranking.</p>}
+      {scalps.length === 0 ? <div className="screener-empty"><i>◎</i><div><b>No scalping plans yet</b><p>{running === 'LEVEL_TWO'
         ? 'Each plan appears here as soon as it is ready.' : 'Select stocks in the Level 1 ranking, then run Level 2 analysis.'}</p></div></div>
-        : <div className="scalp-list">{plans.map((plan) => <article key={plan.symbol} className={plan.decision === 'NO_TRADE' ? 'no-trade' : ''}>
+        : <div className="scalp-list">{scalps.map(({ plan, windowStart, windowEnd }) => <article key={plan.symbol} className={plan.decision === 'NO_TRADE' ? 'no-trade' : ''}>
           <header><span>#{plan.levelOneRank}</span><h4>{plan.symbol}</h4><Direction value={plan.decision} /><small>{plan.conviction.toLowerCase()} conviction</small></header>
           {plan.decision !== 'NO_TRADE' && <dl className="scalp-prices"><div><dt>Entry</dt><dd>{rupees(plan.entry)}</dd></div><div><dt>Stop</dt><dd>{rupees(plan.stopLoss)}</dd></div><div><dt>Target</dt><dd>{rupees(plan.target)}</dd></div><div><dt>Reward : risk</dt><dd>{plan.riskReward?.toFixed(2)}</dd></div></dl>}
           <dl><dt>Trigger</dt><dd>{plan.trigger}</dd><dt>Why</dt><dd>{plan.rationale}</dd><dt>Risk</dt><dd>{plan.risk}</dd></dl>
-          <small>Based on {plan.previousSessionCandles} candles from {plan.previousSession}</small>
+          <small>Planned for {windowStart} to {windowEnd} IST from {plan.previousSessionCandles} candles of {plan.previousSession}</small>
         </article>)}</div>}
     </section>
 

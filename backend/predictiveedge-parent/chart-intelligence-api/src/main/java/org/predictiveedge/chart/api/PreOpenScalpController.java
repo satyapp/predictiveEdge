@@ -1,13 +1,17 @@
 package org.predictiveedge.chart.api;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
+import org.predictiveedge.chart.application.AnalysisRunHistoryStore.StoredAnalysisRun;
 import org.predictiveedge.chart.application.PreOpenScalp.LevelOneRun;
 import org.predictiveedge.chart.application.PreOpenScalp.LevelTwoRun;
+import org.predictiveedge.chart.application.PreOpenScalp.ScalpPlan;
 import org.predictiveedge.chart.application.PreOpenScalpService;
 import org.predictiveedge.identity.application.IdentityService.AuthenticatedIdentity;
 import org.springframework.http.HttpStatus;
@@ -51,16 +55,39 @@ public class PreOpenScalpController {
         return new LevelOneResponse(runId, run);
     }
 
-    /** Today's newest Level 1 run with its Level 2 plans, or no content when the user has not run the scan today. */
+    /** Today's newest Level 1 run and newest Level 2 plans, or no content when the user has not run the scan today. */
     @GetMapping("/latest")
     public ResponseEntity<SavedScan> latest(@AuthenticationPrincipal AuthenticatedIdentity identity) {
         UUID userId = identity.user().id();
         var today = service.tradingDate();
         return history.latest(userId, today, LEVEL_ONE).map(saved -> new SavedScan(saved.runId(),
                 read(saved.resultJson(), LevelOneRun.class),
-                history.preOpenPlans(userId, today, saved.runId()).stream()
-                        .map(plan -> read(plan.resultJson(), LevelTwoResponse.class).run()).toList()))
+                latestPlans(history.all(userId, today, LEVEL_TWO))))
                 .map(ResponseEntity::ok).orElseGet(() -> ResponseEntity.noContent().build());
+    }
+
+    /**
+     * The newest plan for each stock of the Level 1 run that was planned last. That can be an earlier run than the
+     * newest one, when the user scanned again without running Level 2. Older versions saved all plans in one report.
+     */
+    private List<LevelTwoResponse> latestPlans(List<StoredAnalysisRun> newestFirst) {
+        var plans = new LinkedHashMap<String, LevelTwoResponse>();
+        String levelOneRunId = null;
+        for (StoredAnalysisRun saved : newestFirst) {
+            JsonNode report = read(saved.resultJson(), JsonNode.class);
+            String source = report.path("levelOneRunId").asText();
+            if (levelOneRunId != null && !levelOneRunId.equals(source)) continue;
+            JsonNode run = report.path("run");
+            Iterable<JsonNode> savedPlans = run.hasNonNull("plan") ? List.of(run.path("plan")) : run.path("plans");
+            for (JsonNode plan : savedPlans) {
+                levelOneRunId = source;
+                plans.putIfAbsent(plan.path("symbol").asText(), new LevelTwoResponse(UUID.fromString(source),
+                        new LevelTwoRun(saved.tradingDate(), saved.createdAt(), run.path("model").asText(),
+                                run.path("windowStart").asText(), run.path("windowEnd").asText(),
+                                read(plan.toString(), ScalpPlan.class))));
+            }
+        }
+        return List.copyOf(plans.values());
     }
 
     @PostMapping("/{runId}/level-two")
@@ -102,7 +129,7 @@ public class PreOpenScalpController {
 
     public record LevelOneResponse(UUID runId, LevelOneRun run) { }
 
-    public record SavedScan(UUID runId, LevelOneRun run, List<LevelTwoRun> plans) { }
+    public record SavedScan(UUID runId, LevelOneRun run, List<LevelTwoResponse> plans) { }
 
     public record LevelTwoResponse(UUID levelOneRunId, LevelTwoRun run) { }
 }

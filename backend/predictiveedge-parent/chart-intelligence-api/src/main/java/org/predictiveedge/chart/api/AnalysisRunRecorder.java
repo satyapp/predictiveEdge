@@ -85,8 +85,9 @@ public final class AnalysisRunRecorder {
         return store.findLatest(userId, date, resultKind);
     }
 
-    List<AnalysisRunHistoryStore.StoredAnalysisRun> preOpenPlans(UUID userId, LocalDate date, UUID levelOneRunId) {
-        return store.findPreOpenPlans(userId, date, levelOneRunId);
+    /** Every run of this kind on the date, newest first. */
+    List<AnalysisRunHistoryStore.StoredAnalysisRun> all(UUID userId, LocalDate date, String resultKind) {
+        return store.findAll(userId, date, resultKind);
     }
 
     List<CompletedLevelTwo> latestLevelTwo(UUID userId, LocalDate date) {
