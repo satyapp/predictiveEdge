@@ -33,9 +33,16 @@ const workspaceItems: { page: WorkspacePage; label: string; icon: string }[] = [
   { page: 'SETTINGS', label: 'Settings', icon: '⚙' },
 ];
 
-function WorkspaceSidebar({ page, onChange }: { page: WorkspacePage; onChange: (page: WorkspacePage) => void }) {
-  return <aside className="workspace-sidebar"><Brand /><nav aria-label="PredictiveEdge workspace">{workspaceItems.map((item) =>
-    <button type="button" key={item.page} className={page === item.page ? 'active' : ''} onClick={() => onChange(item.page)}><i>{item.icon}</i><span>{item.label}</span></button>)}</nav></aside>;
+function WorkspaceSidebar({ page, displayName, signingOut, onChange, onSignOut }: {
+  page: WorkspacePage; displayName: string; signingOut: boolean;
+  onChange: (page: WorkspacePage) => void; onSignOut: () => void;
+}) {
+  return <aside className="workspace-sidebar"><Brand />
+    <div className="workspace-profile" title={displayName}><span className="workspace-user" aria-hidden="true">{displayName.slice(0, 2).toUpperCase()}</span><b>{displayName}</b></div>
+    <nav aria-label="PredictiveEdge workspace">{workspaceItems.map((item) =>
+    <button type="button" key={item.page} className={page === item.page ? 'active' : ''} onClick={() => onChange(item.page)}><i>{item.icon}</i><span>{item.label}</span></button>)}</nav>
+    <button type="button" className="workspace-signout" onClick={onSignOut} disabled={signingOut} aria-label="Sign out" title="Sign out">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10" /></svg><span>Sign out</span></button></aside>;
 }
 
 function FutureWorkspace({ title }: { title: string }) {
@@ -205,9 +212,9 @@ function BrokerWorkspace({ session, onSignedOut }: { session: AuthSession; onSig
   const pageTitle = workspaceItems.find((item) => item.page === workspacePage)?.label ?? 'Workspace';
   const stockPage = workspacePage === 'SEARCH' || workspacePage === 'LIST';
   const focusedPage = stockPage || workspacePage === 'AUTOMATION' || workspacePage === 'HISTORY';
-  return <main className={`workspace workspace-shell ${stockPage ? 'stock-search-workspace' : ''} ${workspacePage === 'AUTOMATION' || workspacePage === 'HISTORY' ? 'automation-workspace' : ''}`}><WorkspaceSidebar page={workspacePage} onChange={openWorkspacePage} /><div className="workspace-stage"><header><div><small>TRADING WORKSPACE</small><b>{pageTitle}</b></div><span className="workspace-user">{session.user.displayName.slice(0, 2).toUpperCase()}</span><button className="secondary" onClick={signOut} disabled={busy}>Sign out</button></header><section className="workspace-content">
+  return <main className={`workspace workspace-shell ${stockPage ? 'stock-search-workspace' : ''} ${workspacePage === 'AUTOMATION' || workspacePage === 'HISTORY' ? 'automation-workspace' : ''}`}><WorkspaceSidebar page={workspacePage} displayName={session.user.displayName} signingOut={busy} onChange={openWorkspacePage} onSignOut={signOut} /><div className="workspace-stage"><section className="workspace-content">
     {!focusedPage && <div className="workspace-heading"><p className="eyebrow">TRADING WORKSPACE</p><h1>Welcome, {session.user.displayName}</h1><p>Connect market data, validate strategies in simulation, and keep live execution locked.</p></div>}
-    <div hidden={!stockPage}><StockSearchPage session={session} showListOnly={workspacePage === 'LIST'} onAutomate={(candidates) => { setAutomationCandidates(candidates); setWorkspacePage('AUTOMATION'); }} /></div>
+    <div hidden={!stockPage}><StockSearchPage session={session} visible={stockPage} onOpenSettings={() => openWorkspacePage('SETTINGS')} showListOnly={workspacePage === 'LIST'} onAutomate={(candidates) => { setAutomationCandidates(candidates); setWorkspacePage('AUTOMATION'); }} /></div>
     <div hidden={workspacePage !== 'AUTOMATION'}>
       <AutomationWorkspace userId={session.user.id} accessToken={session.accessToken} visible={workspacePage === 'AUTOMATION'}
         candidates={automationCandidates} onOpenStockSearch={() => openWorkspacePage('SEARCH')} />
