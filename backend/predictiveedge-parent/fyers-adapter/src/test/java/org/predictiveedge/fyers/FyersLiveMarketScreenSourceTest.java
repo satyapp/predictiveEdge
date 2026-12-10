@@ -1,13 +1,40 @@
 package org.predictiveedge.fyers;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.predictiveedge.chart.application.LiveMarketScreenSource.FetchRequest;
+import org.predictiveedge.chart.domain.MarketScreenObservation;
+import org.predictiveedge.chart.domain.MarketScreenType;
 
 class FyersLiveMarketScreenSourceTest {
     private final ObjectMapper json = new ObjectMapper();
+
+    @Test
+    void filtersBeforeLimitingOrFetchingQuotes() {
+        var connections = mock(FyersConnectionService.class);
+        UUID user = UUID.randomUUID();
+        when(connections.authorization(user)).thenReturn("fixture");
+        var client = new FyersHttpClient(json, Duration.ofSeconds(1), request -> {
+            assertThat(request.uri().getRawQuery()).contains("NSE%3AINFY-EQ").doesNotContain("SBIN");
+            return new FyersTransport.Response(200, """
+                    {"s":"ok","d":[{"n":"NSE:INFY-EQ","v":{"lp":100,"volume":40,"open_price":99,
+                    "high_price":101,"low_price":98,"prev_close_price":99,"chp":1}}]}
+                    """);
+        });
+        var source = new FyersLiveMarketScreenSource(connections, client, json, Clock.systemUTC(), null);
+        var request = new FetchRequest(user, MarketScreenType.INTRADAY_OPPORTUNITY, "CUSTOM",
+                "", "", 1, "SBIN,INFY", Set.of("INFY"));
+        assertThat(source.fetch(request).observations()).extracting(MarketScreenObservation::symbol).containsExactly("INFY");
+    }
 
     @Test
     void selectsTheScreenerEntryInsteadOfAParentConfigurationId() throws Exception {

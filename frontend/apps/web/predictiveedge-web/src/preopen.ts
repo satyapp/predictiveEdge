@@ -71,12 +71,14 @@ export async function analyzePreOpenCsv(input: {
   brokerAccountId: string;
   tradingDate: string;
   file: File;
+  includeAllCandidates?: boolean;
 }) {
   const form = new FormData();
   form.set('brokerAccountId', input.brokerAccountId);
   form.set('tradingDate', input.tradingDate);
   form.set('observedAt', `${input.tradingDate}T09:09:30+05:30`);
   form.set('file', input.file);
+  if (input.includeAllCandidates) form.set('includeAllCandidates', 'true');
   const response = await authenticatedFetch('/api/chart-intelligence/v1/pre-open-csv-analyses', {
     method: 'POST',
     headers: { Authorization: `Bearer ${input.accessToken}` },

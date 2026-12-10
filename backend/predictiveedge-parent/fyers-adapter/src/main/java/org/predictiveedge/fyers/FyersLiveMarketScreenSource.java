@@ -65,17 +65,16 @@ final class FyersLiveMarketScreenSource implements LiveMarketScreenSource {
         if ("CUSTOM".equalsIgnoreCase(request.setup())) {
             List<String> selected = java.util.Arrays.stream(request.selectedSymbol().split(","))
                     .map(String::trim).filter(value -> !value.isBlank()).map(FyersLiveMarketScreenSource::providerSymbol)
-                    .distinct().limit(request.maximumRows()).toList();
+                    .distinct().toList();
             if (selected.isEmpty()) throw new IllegalArgumentException("At least one custom NSE symbol is required");
-            return dataCopy(request, "custom", selected, client.quotes(authorization, String.join(",", selected)));
+            return quotes(request, authorization, "custom", selected);
         }
         if (!request.selectedSymbol().isBlank()) {
             List<String> selected = java.util.Arrays.stream(request.selectedSymbol().split(","))
                     .map(String::trim).filter(value -> !value.isBlank()).map(FyersLiveMarketScreenSource::providerSymbol)
-                    .distinct().limit(request.maximumRows()).toList();
+                    .distinct().toList();
             if (selected.isEmpty()) throw new IllegalArgumentException("At least one selected NSE symbol is required");
-            return dataCopy(request, "selected-for-ai", selected,
-                    client.quotes(authorization, String.join(",", selected)));
+            return quotes(request, authorization, "selected-for-ai", selected);
         }
         JsonNode config = configuration(authorization);
         JsonNode screener = findConfiguredEntry(config.path("data").path("screeners_standard"),
@@ -95,9 +94,19 @@ final class FyersLiveMarketScreenSource implements LiveMarketScreenSource {
         JsonNode screen = client.standardScreener(authorization, parameters);
         List<String> discovered = symbols(screen);
         if (discovered.isEmpty()) throw new IllegalStateException("FYERS returned no Nifty 500 equities for the selected setup");
-        discovered = discovered.stream().limit(request.maximumRows()).toList();
-        JsonNode quotes = client.quotes(authorization, String.join(",", discovered));
-        return dataCopy(request, screenerId, discovered, quotes);
+        return quotes(request, authorization, screenerId, discovered);
+    }
+
+    private MarketScreenDataCopy quotes(FetchRequest request, String authorization, String screenerId,
+            List<String> symbols) {
+        var eligible = symbols.stream().filter(symbol -> request.permitsIntradaySymbol(normalize(symbol)))
+                .limit(request.maximumRows()).toList();
+        if (eligible.isEmpty()) {
+            Instant now = clock.instant();
+            return new MarketScreenDataCopy(request.screenType(), "FYERS_SCREENERS:" + screenerId + ":" + request.setup(),
+                    now, now, "LIVE", List.of(), List.of());
+        }
+        return dataCopy(request, screenerId, eligible, client.quotes(authorization, String.join(",", eligible)));
     }
     private MarketScreenDataCopy dataCopy(FetchRequest request, String screenerId, List<String> symbols, JsonNode root) {
         Instant fetchedAt = clock.instant();

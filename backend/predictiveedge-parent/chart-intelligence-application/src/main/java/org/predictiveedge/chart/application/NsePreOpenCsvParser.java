@@ -20,7 +20,7 @@ public final class NsePreOpenCsvParser {
     public ParseResult parse(String csv, Instant observedAt) {
         if (csv == null || csv.isBlank()) throw new IllegalArgumentException("Pre-open CSV is empty");
         Objects.requireNonNull(observedAt, "Observation timestamp is required");
-        List<List<String>> rows = rows(csv);
+        List<List<String>> rows = MarketScreenCsvRows.parse(csv, "Pre-open CSV");
         if (rows.size() < 2) throw new IllegalArgumentException("Pre-open CSV contains no data rows");
         Map<String, Integer> columns = indexes(rows.getFirst());
         REQUIRED.forEach(name -> {
@@ -119,39 +119,6 @@ public final class NsePreOpenCsvParser {
             result.put(header.get(index).replace("\uFEFF", "").trim().toUpperCase(Locale.ROOT), index);
         }
         return result;
-    }
-
-    private static List<List<String>> rows(String csv) {
-        var result = new ArrayList<List<String>>();
-        var row = new ArrayList<String>();
-        var field = new StringBuilder();
-        boolean quoted = false;
-        for (int index = 0; index < csv.length(); index++) {
-            char value = csv.charAt(index);
-            if (quoted) {
-                if (value == '"') {
-                    if (index + 1 < csv.length() && csv.charAt(index + 1) == '"') {
-                        field.append('"'); index++;
-                    } else quoted = false;
-                } else field.append(value);
-            } else if (value == '"') {
-                if (!field.isEmpty()) throw new IllegalArgumentException("Pre-open CSV contains a misplaced quote");
-                quoted = true;
-            } else if (value == ',') {
-                row.add(field.toString()); field.setLength(0);
-            } else if (value == '\r' || value == '\n') {
-                if (value == '\r' && index + 1 < csv.length() && csv.charAt(index + 1) == '\n') index++;
-                row.add(field.toString()); field.setLength(0);
-                if (row.stream().anyMatch(cell -> !cell.isBlank())) result.add(List.copyOf(row));
-                row.clear();
-            } else field.append(value);
-        }
-        if (quoted) throw new IllegalArgumentException("Pre-open CSV contains an unterminated quote");
-        if (!field.isEmpty() || !row.isEmpty()) {
-            row.add(field.toString());
-            if (row.stream().anyMatch(cell -> !cell.isBlank())) result.add(List.copyOf(row));
-        }
-        return List.copyOf(result);
     }
 
     public record ParseResult(List<PreOpenSnapshot> snapshots, List<RowRejection> rejectedRows) {

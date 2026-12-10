@@ -24,7 +24,8 @@ public record MarketScreenDataCopy(
         if (freshness == null || freshness.isBlank()) throw new IllegalArgumentException("Freshness is required");
         observations = List.copyOf(observations);
         rejectedRows = List.copyOf(rejectedRows);
-        if (observations.isEmpty()) throw new IllegalArgumentException("Market-screen data copy contains no usable rows");
+        if (observations.isEmpty() && screenType != MarketScreenType.INTRADAY_OPPORTUNITY)
+            throw new IllegalArgumentException("Market-screen data copy contains no usable rows");
         if (observations.stream().anyMatch(value -> value.screenType() != screenType))
             throw new IllegalArgumentException("Data copy cannot mix market-screen types");
     }

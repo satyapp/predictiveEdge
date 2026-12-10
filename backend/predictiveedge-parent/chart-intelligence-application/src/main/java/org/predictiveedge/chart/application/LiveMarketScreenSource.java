@@ -1,6 +1,7 @@
 package org.predictiveedge.chart.application;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.predictiveedge.chart.domain.MarketScreenType;
 
@@ -16,7 +17,12 @@ public interface LiveMarketScreenSource {
     record Capability(MarketScreenType screenType, boolean available, String sourceTool, String detail) { }
 
     record FetchRequest(UUID userId, MarketScreenType screenType, String setup, String universe,
-            String timeframe, int maximumRows, String selectedSymbol) {
+            String timeframe, int maximumRows, String selectedSymbol, Set<String> approvedIntradaySymbols) {
+        public FetchRequest(UUID userId, MarketScreenType screenType, String setup, String universe,
+                String timeframe, int maximumRows, String selectedSymbol) {
+            this(userId, screenType, setup, universe, timeframe, maximumRows, selectedSymbol, Set.of());
+        }
+
         public FetchRequest {
             if (screenType == null) throw new IllegalArgumentException("Screen type is required");
             if (maximumRows < 1 || maximumRows > 20)
@@ -25,6 +31,11 @@ public interface LiveMarketScreenSource {
             universe = universe == null ? "" : universe.trim();
             timeframe = timeframe == null ? "" : timeframe.trim();
             selectedSymbol = selectedSymbol == null ? "" : selectedSymbol.trim();
+            approvedIntradaySymbols = Set.copyOf(approvedIntradaySymbols);
+        }
+
+        public boolean permitsIntradaySymbol(String symbol) {
+            return approvedIntradaySymbols.isEmpty() || approvedIntradaySymbols.contains(symbol);
         }
     }
 }

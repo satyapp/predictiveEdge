@@ -54,6 +54,7 @@ public class PreOpenCsvAnalysisController {
             @RequestParam @NotBlank String brokerAccountId,
             @RequestParam @NotNull LocalDate tradingDate,
             @RequestParam @NotNull Instant observedAt,
+            @RequestParam(defaultValue = "false") boolean includeAllCandidates,
             @RequestParam("file") MultipartFile file) {
         if (file == null || file.isEmpty()) throw new IllegalArgumentException("Pre-open CSV file is required");
         if (file.getSize() > MAXIMUM_FILE_BYTES)
@@ -64,10 +65,12 @@ public class PreOpenCsvAnalysisController {
                     csv, tradingDate, observedAt));
             var run = runs.recordPreOpen(identity.user().id(), brokerAccountId, tradingDate, parsed.validRows(),
                     criteria(brokerAccountId, tradingDate), this::serialize, parsed.startedAt());
+            var candidates = parsed.validRows().stream()
+                    .map(row -> new AuctionCandidate(row.symbol(), row.previousClose(), row.auctionPrice(),
+                            row.auctionVolume())).distinct();
             return new Response("PRELIMINARY_NOT_FINAL", parsed.parsedRows(), parsed.validRows().size(),
-                    parsed.rejectedRows(), run.searchId(), parsed.validRows().stream()
-                            .map(row -> new AuctionCandidate(row.symbol(), row.previousClose(), row.auctionPrice(),
-                                    row.auctionVolume())).distinct().limit(20).toList());
+                    parsed.rejectedRows(), run.searchId(),
+                    (includeAllCandidates ? candidates : candidates.limit(20)).toList());
         } catch (IOException failure) {
             throw new IllegalArgumentException("Pre-open CSV file could not be read", failure);
         }

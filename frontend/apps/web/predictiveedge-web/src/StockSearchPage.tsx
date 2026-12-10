@@ -1,7 +1,8 @@
 import { ChangeEvent, DragEvent, useEffect, useRef, useState } from 'react';
 import { AuthSession } from './auth';
 import { beginFyersConnection, FyersConnectionStatus, loadFyersConnection } from './fyers';
-import { analyzeIntradayOpportunity, LiveMarketScreenDataCopy, LiveMarketScreenSearchResponse, saveIntradayList, searchIntradayOpportunity } from './marketScreens';
+import { analyzeIntradayOpportunity, LiveMarketScreenDataCopy, LiveMarketScreenSearchResponse,
+  loadIntradayApprovals, saveIntradayList, searchIntradayOpportunity, uploadIntradayApprovals } from './marketScreens';
 import { AutomationCandidate } from './automation';
 import { stockKey, updateDailyAnalysis } from './dailyStockAnalysis';
 import { analyzePreOpenCsv } from './preopen';
@@ -17,6 +18,8 @@ type SearchRequest = Omit<Parameters<typeof searchIntradayOpportunity>[0], 'acce
 type BrokerSearch = { result: LiveMarketScreenSearchResponse; request: SearchRequest }
   | { auctionStocks: Stock[]; request: SearchRequest };
 type DailyWorkspace = { searches: Record<string, BrokerSearch>; analyzed: AnalyzedStock[]; shortlist: AnalyzedStock[] };
+type FileType = 'Pre Open' | 'Intraday stocks';
+type DailyApproval = Awaited<ReturnType<typeof loadIntradayApprovals>>;
 const marketDate = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const marketTime = () => new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'}).format(new Date());
 
@@ -55,6 +58,10 @@ export function StockSearchPage(props: SearchProps) {
 
 function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey }: SearchProps & { today: string; storageKey: string }) {
   const [input,setInput]=useState<'File'|'Real-Time'|'Custom'>('Real-Time'); const [date,setDate]=useState(today);
+  const [fileType, setFileType] = useState<FileType>('Pre Open');
+  const [approvals, setApprovals] = useState<Partial<Record<string, DailyApproval>>>({});
+  const [approvalsVersion, setApprovalsVersion] = useState(0);
+  const [approvalErrors, setApprovalErrors] = useState<Record<string, string>>({});
   const [screener,setScreener]=useState('Top Gainers'); const [universe,setUniverse]=useState('NIFTY 500'); const [duration,setDuration]=useState('1 Day');
   const [customSymbols,setCustomSymbols]=useState('');
   const [daily, setDaily] = useState(() => readWorkspace(storageKey));
@@ -76,8 +83,36 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
   const horizon=chosenHorizon??suggestedHorizon;
   const source = daily.searches[resultTab];
   const liveResult = source && 'result' in source ? source.result : undefined;
-  const qualifiedStocks = source && 'auctionStocks' in source ? source.auctionStocks
-    : liveResult?.dataCopy.observations.slice(0, 20).map(observation => brokerStock(observation, resultTab)) ?? [];
+  const sourceDate = source?.request.tradingDate;
+  const sourceApprovals = sourceDate ? approvals[sourceDate] : undefined;
+  const approvedSymbols = new Set(sourceApprovals?.symbols);
+  const qualifiedStocks = (source && 'auctionStocks' in source ? source.auctionStocks
+    : liveResult?.dataCopy.observations.map(observation => brokerStock(observation, resultTab)) ?? [])
+    .filter(stock => sourceApprovals === null || approvedSymbols.has(stock.symbol)).slice(0, 20);
+  useEffect(() => {
+    if (showListOnly) return;
+    const controller = new AbortController();
+    for (const tradingDate of new Set([date, sourceDate])) {
+      if (!tradingDate) continue;
+      void loadIntradayApprovals(session.accessToken, tradingDate, controller.signal)
+        .then(loaded => {
+          if (controller.signal.aborted) return;
+          setApprovals(current => {
+            const saved = current[tradingDate];
+            return saved && (!loaded || saved.tradingDate > loaded.tradingDate
+              || (saved.tradingDate === loaded.tradingDate && Date.parse(saved.uploadedAt) >= Date.parse(loaded.uploadedAt)))
+              ? current : { ...current, [tradingDate]: loaded };
+          });
+          setApprovalErrors(current => ({ ...current, [tradingDate]: '' }));
+        })
+        .catch(failure => {
+          if (controller.signal.aborted) return;
+          setApprovalErrors(current => ({ ...current, [tradingDate]: failure instanceof Error
+            ? failure.message : 'Could not verify the FYERS intraday approvals.' }));
+        });
+    }
+    return () => controller.abort();
+  }, [date, sourceDate, source, session.accessToken, showListOnly, approvalsVersion]);
   const selectedStock = qualifiedStocks.find(stock => stock.symbol === selectedSymbol);
   const fiaSelection = selectedStock && source?.request.tradingDate === today && horizon === 'INTRADAY'
     ? { symbol: selectedStock.symbol, category: selectedStock.category, date: today } : undefined;
@@ -141,22 +176,37 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
   const requestInput=()=>({accessToken:session.accessToken,brokerAccountId:fyers?.accountId??'',tradingDate:date,maximumCandidates:20,setup:input==='Custom'?'CUSTOM':setupForScreener[screener],universe:universe.replaceAll(' ','_').toUpperCase(),timeframe:timeframeForDuration[duration]});
   const runFileUpload = async () => {
     if (!selectedFile) return setNotice('Choose a CSV file first.');
-    if (screener !== 'Pre Open') return setNotice('File upload is for the Pre Open screener.');
+    if (!date) return setNotice('Choose the trading date for this file.');
+    if (fileType === 'Intraday stocks') {
+      setBusy('approvals'); setNotice('');
+      try {
+        const saved = await uploadIntradayApprovals(session.accessToken, date, selectedFile);
+        setApprovals(current => ({ ...current, [saved.tradingDate]: saved }));
+        setApprovalsVersion(version => version + 1);
+        setApprovalErrors(current => ({ ...current, [saved.tradingDate]: '' }));
+        setSelectedSymbol('');
+        setNotice('Saved ' + saved.symbols.length + ' FYERS-approved intraday stocks for ' + saved.tradingDate + '.');
+      } catch (failure) {
+        setNotice(failure instanceof Error ? failure.message : 'FYERS intraday list upload failed.');
+      } finally { setBusy(''); }
+      return;
+    }
     if (!fyers?.accountId) return setNotice('Connect FYERS before uploading pre-open data.');
     const { accessToken, ...request } = requestInput();
     setBusy('upload'); setNotice('');
     try {
       const saved = await analyzePreOpenCsv({ accessToken, brokerAccountId: request.brokerAccountId,
-        tradingDate: request.tradingDate, file: selectedFile });
+        tradingDate: request.tradingDate, file: selectedFile, includeAllCandidates: true });
       const auctionStocks = [...new Map((saved.candidates ?? []).map(row => [row.symbol, row])).values()].map<Stock>(row => ({
         symbol: row.symbol, category: 'Pre Open', price: Number(row.auctionPrice).toLocaleString('en-IN'),
         change: `${((row.auctionPrice / row.previousClose - 1) * 100).toFixed(2)}%`,
         volume: Number(row.auctionVolume).toLocaleString('en-IN'), open: '—', high: '—', low: '—',
         marketCap: '—', addedAt: marketTime(), reasoning: '', rsi: '—', rvol: '—', support: '—', score: 0,
       }));
-      setDaily(current => ({ ...current, searches: { ...current.searches, 'Pre Open': { request, auctionStocks } } }));
+      setDaily(current => ({ ...current, searches: { ...current.searches,
+        'Pre Open': { request: { ...request, setup: 'PRE_OPEN' }, auctionStocks } } }));
       setResultTab('Pre Open'); setSelectedSymbol('');
-      setNotice(`${saved.savedRows} pre-open rows saved, ${saved.rejectedRows.length} rejected. ${auctionStocks.length} available for Level 1 analysis.`);
+      setNotice(`${saved.savedRows} pre-open rows saved, ${saved.rejectedRows.length} rejected.`);
     } catch (failure) {
       setNotice(failure instanceof Error ? failure.message : 'Pre-open upload failed.');
     } finally { setBusy(''); }
@@ -174,7 +224,9 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
       setDaily(current => ({ ...current, searches: { ...current.searches, [category]: { request, result } } }));
       setResultTab(category);
       setSelectedSymbol('');
-      setNotice(`${result.dataCopy.observations.length} broker results in ${category}.`);
+      setNotice(result.dataCopy.observations.length
+        ? `${result.dataCopy.observations.length} FYERS-approved intraday stocks in ${category}.`
+        : `No FYERS-approved intraday stocks matched ${category}.`);
     } catch (failure) {
       setNotice(failure instanceof Error ? failure.message : 'Live FYERS stock search failed.');
     } finally { setBusy(''); }
@@ -187,7 +239,7 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
     const stock = qualifiedStocks.find(candidate => candidate.symbol === selectedSymbol);
     if (!stock || !source) return setNotice('Select one screener stock for Level 1 analysis.');
     if (horizon !== 'INTRADAY') {
-      if (!liveResult) return setNotice('Choose the Intraday horizon for a Pre Open candidate.');
+      if (!liveResult?.searchId) return setNotice('Choose the Intraday horizon for a Pre Open candidate.');
       return openReview(stock, liveResult.searchId, horizon);
     }
     if (source.request.tradingDate !== today) return setNotice('Run a search for today to build the intraday list.');
@@ -257,6 +309,16 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
       searchId: stock.searchId, levelOne: stock.analysis,
     })));
   };
+  const isApprovalUpload = input === 'File' && fileType === 'Intraday stocks';
+  const actionLabel = isApprovalUpload ? (busy === 'approvals' ? 'Uploading intraday stocks…' : 'Upload Intraday stocks')
+    : busy === 'upload' ? 'Uploading pre-open CSV…' : busy === 'search' ? 'Loading live FYERS data…'
+      : fyers?.connected ? (input === 'File' ? 'Upload Pre Open CSV' : `Click Process "${screener}" Stocks`)
+        : 'Connect FYERS to Continue';
+  const selectedDateApprovals = approvals[date];
+  const emptyResults = !sourceDate ? 'Run a screener search to load broker results.'
+    : approvalErrors[sourceDate] || (sourceApprovals === undefined ? 'Checking the FYERS intraday list…'
+      : !sourceApprovals ? 'No stocks matched this screener.'
+        : 'No FYERS-approved intraday stocks matched this screener.');
   return <section className={`stock-search-page${showListOnly ? ' ss-list-only' : ''}`}>
     {!showListOnly && <><div className="ss-title"><div><span>MARKET DISCOVERY</span><h1>Stock Search &amp; Screener</h1><p>Find, analyze and shortlist high-potential stocks for intraday trading using screeners and AI.</p></div><em><i className={fyers?.connected?'live':'offline'}/>{fyers?.connected?`FYERS ${fyers.accountId??'connected'}`:'FYERS disconnected'}</em></div>
     <div className={`ss-live-bar ${fyers?.connected?'connected':''}`}><span>F</span><div><b>FYERS live market data</b><small>{fyers?.connected?`Connected as ${fyers.accountId}`:fyers?.configured===false?'FYERS environment configuration is incomplete.':'OAuth is configured, but a fresh daily FYERS connection is required.'}</small></div><button type="button" onClick={()=>void connectFyers()} disabled={busy==='connect'||fyers?.configured===false}>{busy==='connect'?'Opening FYERS…':fyers?.connected?'Reconnect FYERS':'Connect FYERS'}</button>{liveResult&&<strong>{liveResult.dataCopy.freshness} · {new Date(liveResult.dataCopy.fetchedAt).toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata'})}</strong>}</div>
@@ -265,11 +327,22 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
       <section className="ss-card"><header><span>⌕</span><h2>Search Qualified Stocks</h2></header><div className="ss-controls">
         <label>Date <b>*</b><input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
         <fieldset><legend>Input Type <b>*</b></legend><div className="ss-segmented">{(['File','Real-Time','Custom'] as const).map(v=><button type="button" className={input===v?'active':''} onClick={()=>setInput(v)} key={v}><i/>{v}</button>)}</div></fieldset>
-        <label>Screener <b>*</b><select value={screener} onChange={e=>setScreener(e.target.value)}>{screeners.map(v=><option key={v}>{v}</option>)}</select></label>
+        {input === 'File' ? <label>File type <b>*</b><select value={fileType} disabled={!!busy} onChange={event => {
+          setFileType(event.target.value as FileType); setSelectedFile(undefined); setFileName('');
+          if (fileInput.current) fileInput.current.value = '';
+        }}><option>Pre Open</option><option>Intraday stocks</option></select></label>
+          : <label>Screener <b>*</b><select value={screener} onChange={e=>setScreener(e.target.value)}>{screeners.map(v=><option key={v}>{v}</option>)}</select></label>}
         <label>Universe <b>*</b><select value={universe} onChange={e=>setUniverse(e.target.value)}>{['NIFTY 500','NIFTY 200','NIFTY 100','NIFTY 50','All NSE Equities'].map(v=><option key={v}>{v}</option>)}</select></label>
         <label>Duration <b>*</b><select value={duration} onChange={e=>setDuration(e.target.value)}>{['1 Day','1 Week','1 Month','3 Months','6 Months','YTD'].map(v=><option key={v}>{v}</option>)}</select></label></div>
         <div className="ss-search-bottom">{input==='File'?<div><b className="ss-upload-label">Upload File (CSV)</b><div className="ss-drop" onDragOver={e=>e.preventDefault()} onDrop={drop} onClick={()=>fileInput.current?.click()}><span>☁</span><p>{fileName||<>Drag &amp; drop file here or <b>Browse</b></>}</p><small>Supported: .csv (Max 10 MB)</small><input hidden ref={fileInput} type="file" accept=".csv" onChange={fileChanged}/></div></div>:input==='Custom'?<label className="ss-custom-symbols"><b>Stock Symbols</b><input value={customSymbols} onChange={e=>setCustomSymbols(e.target.value.toUpperCase())} placeholder="INFY, ICICIBANK, TCS"/><small>Enter multiple NSE symbols separated by commas.</small></label>:<div className="ss-input-info"><b>Real-Time input</b><p>Use the selected FYERS screener, universe and timeframe to find current candidates.</p></div>}
-        <div className="ss-selection"><b>ⓘ &nbsp; Current Selection</b><p>Date: {date} <i/> Input: {input} <i/> Screener: {screener} <i/> Universe: {universe} <i/> Duration: {duration}</p></div><button className="ss-primary" onClick={()=>void (fyers?.connected?run():connectFyers())} disabled={!!busy||fyers?.configured===false}>▶ &nbsp; {busy==='upload'?'Uploading pre-open CSV…':busy==='search'?'Loading live FYERS data…':fyers?.connected?`Click Process "${screener}" Stocks`:'Connect FYERS to Continue'}</button></div>
+        <div className="ss-selection"><b>ⓘ &nbsp; Current Selection</b><p>Date: {date} <i/> Input: {input} <i/>
+          {input === 'File' ? 'File type: ' + fileType : 'Screener: ' + screener + ' · Universe: ' + universe + ' · Duration: ' + duration}</p>
+          {date && <p role="status">{approvalErrors[date] || (selectedDateApprovals
+            ? `${selectedDateApprovals.symbols.length} FYERS-approved intraday stocks from ${selectedDateApprovals.tradingDate}`
+            : selectedDateApprovals === null ? 'No FYERS list available for this date. Searches use the selected stock universe.'
+              : 'Checking the FYERS intraday list…')}</p>}</div>
+        <button className="ss-primary" onClick={() => void (isApprovalUpload || fyers?.connected ? run() : connectFyers())}
+          disabled={!!busy || (!isApprovalUpload && fyers?.configured === false)}>▶ &nbsp; {actionLabel}</button></div>
       </section>
       <section className="ss-card ss-table-card">
         <header><span>▥</span><h2>Qualified Stocks (Screener Result)</h2>
@@ -283,7 +356,7 @@ function DailyStockSearch({ session, showListOnly, onAutomate, today, storageKey
             aria-label={`Analyse ${stock.symbol}`} disabled={!!busy} checked={selectedSymbol === stock.symbol}
             onChange={() => setSelectedSymbol(stock.symbol)} /></td><td><b>{stock.symbol}</b></td>
             <td>{stock.price}</td><td>{stock.change}</td><td>{stock.volume}</td><td>{stock.open}</td><td>{stock.high}</td><td>{stock.low}</td></tr>)}
-            {!qualifiedStocks.length && <tr className="ss-empty-row"><td colSpan={8}>Run a screener search to load broker results.</td></tr>}</tbody>
+            {!qualifiedStocks.length && <tr className="ss-empty-row"><td colSpan={8}>{emptyResults}</td></tr>}</tbody>
         </table></div>
         <footer><label>Analysis horizon <select value={horizon} disabled={!!busy}
           onChange={event => setChosenHorizon(event.target.value as AnalysisHorizon)}>

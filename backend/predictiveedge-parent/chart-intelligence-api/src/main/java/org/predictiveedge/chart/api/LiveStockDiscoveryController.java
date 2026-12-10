@@ -53,6 +53,7 @@ public class LiveStockDiscoveryController {
     public SearchResponse search(@AuthenticationPrincipal AuthenticatedIdentity identity,
             @Valid @RequestBody Request request) {
         var dataCopy = service.search(command(identity, request));
+        if (dataCopy.observations().isEmpty()) return new SearchResponse("BROKER_SCREEN_ONLY", dataCopy, null);
         var run = record(identity, request, dataCopy);
         return new SearchResponse("BROKER_SCREEN_ONLY", dataCopy, run.searchId());
     }

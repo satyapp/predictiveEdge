@@ -16,6 +16,7 @@ import org.predictiveedge.chart.application.MarketScreenCsvAnalysisService;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
 import org.predictiveedge.chart.application.LiveMarketScreenAnalysisService;
 import org.predictiveedge.chart.application.LiveMarketScreenSource;
+import org.predictiveedge.chart.application.FyersIntradayApprovals;
 import org.predictiveedge.chart.application.MarketScreenCsvParser;
 import org.predictiveedge.chart.application.MarketScreenCsvParserRegistry;
 import org.predictiveedge.chart.application.PreOpenCsvAnalysisService;
@@ -170,10 +171,15 @@ public class ChartIntelligenceInfrastructureConfiguration {
     }
 
     @Bean
+    FyersIntradayApprovals fyersIntradayApprovals(JdbcTemplate jdbc) {
+        return new FyersIntradayApprovals(new JdbcFyersIntradayApprovalStore(jdbc), Clock.systemUTC());
+    }
+
+    @Bean
     @ConditionalOnBean(LiveMarketScreenSource.class)
     LiveMarketScreenAnalysisService liveMarketScreenAnalysisService(
-            LiveMarketScreenSource source, MarketScreenHistoricalAnalysisService downstream) {
-        return new LiveMarketScreenAnalysisService(source, downstream);
+            LiveMarketScreenSource source, MarketScreenHistoricalAnalysisService downstream, FyersIntradayApprovals approvals) {
+        return new LiveMarketScreenAnalysisService(source, downstream, approvals);
     }
 
     @Bean

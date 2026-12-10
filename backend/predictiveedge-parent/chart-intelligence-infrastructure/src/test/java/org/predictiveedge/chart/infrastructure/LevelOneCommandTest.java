@@ -185,6 +185,8 @@ class LevelOneCommandTest {
     void preservesCandleInputAndConvertsExplicitUtcTimesInTheSavedRecommendation() throws Exception {
         var transport = new FixtureTransport();
         transport.validRewardRisk = true;
+        transport.summary = RECOMMENDATION_SUMMARY
+                + "\nBar starting 05:42Z (11:12–11:15 IST) was in progress at cutoff and was excluded.";
         transport.entryTrigger = "Volume must exceed the average of the 04:06–04:15 UTC pullback bars (about 69,748)."
                 + " Enter before 14:45 IST.";
         transport.invalidation = "A repeat of the 2026-12-03T04:15:00Z failed hold cancels the setup.";
@@ -197,6 +199,9 @@ class LevelOneCommandTest {
         assertThat(payload).isEqualTo(originalCandles);
         var stock = result.analysis().at("/stockAnalyses/0");
         var interpretation = OllamaMarketScreenAnalysisAdapter.toCandidateInterpretation(stock);
+        assertThat(interpretation.thesis())
+                .endsWith("Bar 11:12–11:15 IST was in progress at cutoff and was excluded.")
+                .doesNotContain("05:42Z");
         assertThat(interpretation.confirmation()).isEqualTo(
                 "Volume must exceed the average of the 09:36–09:45 IST pullback bars (about 69,748). Enter before 14:45 IST.");
         assertThat(interpretation.risk()).contains("2026-12-03 09:45:00 IST failed hold");
@@ -700,6 +705,7 @@ class LevelOneCommandTest {
     private final class FixtureTransport implements StructuredChatCompletionTransport {
         private String action = "BUY";
         private String direction = "LONG";
+        private String summary = RECOMMENDATION_SUMMARY;
         private String entryTrigger = "Volume confirmation";
         private String invalidation = "Below stop";
         private String primaryStrategyOverride;
@@ -738,7 +744,7 @@ class LevelOneCommandTest {
                         : primaryStrategyOverride;
                 boolean shortPlan = "SHORT".equals(direction);
                 var trade = stock.putObject("recommendation").put("action", action).put("direction", direction)
-                        .put("summary", RECOMMENDATION_SUMMARY)
+                        .put("summary", summary)
                         .put("primaryStrategy", primary).put("entryPrice", 100)
                         .put("entryTrigger", entryTrigger).put("stopLoss", shortPlan ? 110 : 90)
                         .put("target1", validRewardRisk ? (shortPlan ? 75 : 125) : 105)

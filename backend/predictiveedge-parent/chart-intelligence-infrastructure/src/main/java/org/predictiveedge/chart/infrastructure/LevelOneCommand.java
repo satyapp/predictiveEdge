@@ -46,13 +46,16 @@ final class LevelOneCommand {
     private static final String RESOURCES = "/prompts/level1/";
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
     private static final String CLOCK_TIME = "(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?";
-    private static final String UTC_ZONE = "(?:UTC|GMT)\\b(?![+-]\\d{2}:?\\d{2})";
+    private static final String UTC_ZONE = "(?:UTC|GMT|Z)\\b(?![+-]\\d{2}:?\\d{2})";
     private static final Pattern UTC_TIMESTAMP = Pattern.compile(
-            "(?<!\\d)(\\d{4}-\\d{2}-\\d{2})[T ](" + CLOCK_TIME + ")(?:\\.\\d+)?\\s*(?:Z\\b|"
+            "(?<!\\d)(\\d{4}-\\d{2}-\\d{2})[T ](" + CLOCK_TIME + ")(?:\\.\\d+)?\\s*(?:"
                     + UTC_ZONE + "|\\+00:00)", Pattern.CASE_INSENSITIVE);
     private static final Pattern UTC_CLOCK = Pattern.compile(
             "(?<![\\w:.+\\-])(" + CLOCK_TIME + ")(?:(?:\\s*" + UTC_ZONE
                     + ")?\\s*(?:[-–—]|\\bto\\b)\\s*(" + CLOCK_TIME + "))?\\s*" + UTC_ZONE,
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern DUPLICATE_BAR_START = Pattern.compile(
+            "(\\bbar) starting (" + CLOCK_TIME + ") IST\\s*\\(\\2(\\s*[-–—]\\s*" + CLOCK_TIME + " IST)\\)",
             Pattern.CASE_INSENSITIVE);
     private static final DateTimeFormatter CLOCK_MINUTES = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter CLOCK_SECONDS = DateTimeFormatter.ofPattern("HH:mm:ss");
@@ -609,12 +612,13 @@ final class LevelOneCommand {
                 return match.group();
             }
         });
-        return UTC_CLOCK.matcher(dates).replaceAll(match -> {
+        String localTimes = UTC_CLOCK.matcher(dates).replaceAll(match -> {
             String start = clockText(LocalTime.parse(match.group(1)).plusMinutes(330), match.group(1));
             if (match.group(2) == null) return start + " IST";
             String end = clockText(LocalTime.parse(match.group(2)).plusMinutes(330), match.group(2));
             return start + "–" + end + " IST";
         });
+        return DUPLICATE_BAR_START.matcher(localTimes).replaceAll("$1 $2$3");
     }
 
     private static String clockText(LocalTime time, String original) {

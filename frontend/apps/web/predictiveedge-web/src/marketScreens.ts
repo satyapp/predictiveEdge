@@ -89,8 +89,36 @@ export type LiveMarketScreenDataCopy = {
 export type LiveMarketScreenSearchResponse = {
   authority: 'BROKER_SCREEN_ONLY';
   dataCopy: LiveMarketScreenDataCopy;
-  searchId: string;
+  searchId: string | null;
 };
+
+type IntradayApprovals = { tradingDate: string; symbols: string[]; uploadedAt: string };
+const approvalsEndpoint = '/api/chart-intelligence/v1/fyers-intraday-approvals';
+
+async function readIntradayApprovals(response: Response) {
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as { message?: string };
+    throw new Error(payload.message ?? 'Could not load or save the FYERS intraday approvals.');
+  }
+  return response.json() as Promise<IntradayApprovals>;
+}
+
+export async function loadIntradayApprovals(accessToken: string, tradingDate: string, signal?: AbortSignal) {
+  const response = await authenticatedFetch(approvalsEndpoint + '?' + new URLSearchParams({ tradingDate }), {
+    headers: { Authorization: 'Bearer ' + accessToken }, signal,
+  });
+  return response.status === 204 ? null : readIntradayApprovals(response);
+}
+
+export async function uploadIntradayApprovals(accessToken: string, tradingDate: string, file: File) {
+  const body = new FormData();
+  body.set('tradingDate', tradingDate);
+  body.set('file', file);
+  const response = await authenticatedFetch(approvalsEndpoint, {
+    method: 'POST', headers: { Authorization: 'Bearer ' + accessToken }, body,
+  });
+  return readIntradayApprovals(response);
+}
 
 export async function analyzeMarketScreenCsv(input: {
   accessToken: string;

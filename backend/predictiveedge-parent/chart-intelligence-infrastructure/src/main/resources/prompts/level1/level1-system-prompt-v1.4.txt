@@ -49,7 +49,7 @@ Evaluate all applicable evidence before deciding. In the writeup, include only e
 
 Avoid paraphrasing the same point across these fields. If there is no additional supported detail, keep the required field brief without inventing facts.
 
-In all recommendation text and warnings, write intraday times as HH:mm IST and ranges as HH:mm–HH:mm IST. Treat local market times, IST and +05:30 as already in IST. Apply a conversion only when the source explicitly identifies a different offset, such as UTC or Z. For example, 04:06–04:15 UTC is 09:36–09:45 IST. Apply the same rule to volume comparison windows, evidence, invalidation and expiry.
+In all recommendation text and warnings, write intraday times as HH:mm IST and ranges as HH:mm–HH:mm IST. Treat local market times, IST and +05:30 as already in IST. Apply a conversion only when the source explicitly identifies a different offset, such as UTC or Z. For example, 04:06–04:15 UTC is 09:36–09:45 IST, and 05:42Z is 11:12 IST. Cite a candle's local range once when both bounds are known. Apply the same rule to volume comparison windows, evidence, invalidation and expiry.
 
 OUTPUT
 
