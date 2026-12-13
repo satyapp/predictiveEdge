@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { AuthSession } from './auth';
 import { FyersConnectionStatus, loadFyersConnection } from './fyers';
 import {
-  loadLatestPreOpenScan, PreOpenLevelOneRun, PreOpenLevelTwoResult, runOneByOne, runPreOpenLevelOne,
-  runPreOpenLevelTwo, ScalpDirection, withResult,
+  bandReportDate, loadLatestPreOpenScan, loadPriceBandReport, PreOpenLevelOneRun, PreOpenLevelTwoResult,
+  PriceBandChange, PriceBandReport, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, ScalpDirection,
+  uploadPriceBandReport, withResult,
 } from './preOpenScalp';
 import './intraday-opportunity-engine.css';
 
@@ -12,6 +13,17 @@ const rupees = (value: number | null) => value === null ? '—'
 const istTime = (value: string) =>
   new Date(value).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' });
 const message = (failure: unknown, fallback: string) => failure instanceof Error ? failure.message : fallback;
+
+const todayIst = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+const BAND_ORDER = ['HIGH', 'MEDIUM', 'LOW', 'HIGH_RISK_ALERT', 'RISK_ALERT'];
+const BAND_LABEL = { HIGH: 'High', MEDIUM: 'Medium', LOW: 'Low', RISK_ALERT: 'Risk alert', HIGH_RISK_ALERT: 'High risk alert' };
+
+/** A band change is a range, not a direction, so it is never coloured green or red like a bias. */
+function Band({ value }: { value: PriceBandChange }) {
+  return <em className={`band-change ${value.changeType === 'RELAXATION' ? 'wider' : 'narrower'}`}
+    title={`${BAND_LABEL[value.priority]} · ${value.changeType === 'RELAXATION' ? 'wider' : 'narrower'} price band`}>
+    {value.fromPercent}→{value.toPercent}%</em>;
+}
 
 function Direction({ value }: { value: ScalpDirection }) {
   return <em className={`direction ${value === 'LONG' ? 'long' : value === 'SHORT' ? 'short' : 'none'}`}>
@@ -28,6 +40,10 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   const [selected, setSelected] = useState<string[]>([]);
   const [running, setRunning] = useState<'LEVEL_ONE' | 'LEVEL_TWO'>();
   const [notice, setNotice] = useState('');
+  const [bandDate, setBandDate] = useState(todayIst);
+  const [bandReport, setBandReport] = useState<PriceBandReport | null>();
+  const [bandBusy, setBandBusy] = useState(false);
+  const bandFile = useRef<HTMLInputElement>(null);
   const open = useRef(true);
   /** Set once the page has results or a scan has started, so a late reply cannot replace newer results. */
   const restored = useRef(false);
@@ -57,6 +73,26 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
       if (open.current && !restored.current) setNotice(`Today’s saved results could not be loaded. ${message(failure, '')}`);
     });
   }, [session.accessToken]);
+
+  useEffect(() => {
+    let current = true;
+    setBandReport(undefined);
+    void loadPriceBandReport(session.accessToken, bandDate).then((report) => { if (current) setBandReport(report); })
+      .catch((failure) => { if (current) { setBandReport(null); setNotice(message(failure, 'The NSE price band report could not be loaded.')); } });
+    return () => { current = false; };
+  }, [session.accessToken, bandDate]);
+
+  /** The date in NSE's file name wins, because the bands apply to that day and not to the day of upload. */
+  async function uploadBands(file: File | undefined) {
+    if (!file) return;
+    const effectiveDate = bandReportDate(file.name) ?? bandDate;
+    setBandBusy(true); setNotice('');
+    try {
+      const report = await uploadPriceBandReport(session.accessToken, effectiveDate, file);
+      setBandDate(report.effectiveDate); setBandReport(report);
+    } catch (failure) { setNotice(message(failure, 'The NSE price band report could not be uploaded.')); }
+    finally { setBandBusy(false); if (bandFile.current) bandFile.current.value = ''; }
+  }
 
   /** The previous ranking stays until the new one is ready. Level 2 plans stay until new ones replace them. */
   async function scan() {
@@ -93,6 +129,10 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   const toggle = (symbol: string) => setSelected((current) => current.includes(symbol)
     ? current.filter((value) => value !== symbol) : [...current, symbol]);
 
+  const intradayBands = (bandReport?.changes ?? []).filter((change) => change.intradaySeries)
+    .sort((left, right) => BAND_ORDER.indexOf(left.priority) - BAND_ORDER.indexOf(right.priority)
+      || left.symbol.localeCompare(right.symbol));
+  const otherSeries = (bandReport?.changes.length ?? 0) - intradayBands.length;
   const run = levelOne?.run;
   const allSelected = run !== undefined && selected.length === run.stocks.length;
   const scalps = results.map((result) => result.run).sort((left, right) => left.plan.levelOneRank - right.plan.levelOneRank);
@@ -115,6 +155,21 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
         <button className="start-engine" type="button" disabled={Boolean(running)} onClick={() => void scan()}>{
           running === 'LEVEL_ONE' ? 'Running Level 1…' : fyers?.connected ? '⌕ Get the Pre-open Qualified Stocks' : 'Connect FYERS in Settings to get stocks'}</button>
       </div>
+      <div className="band-upload">
+        <div><b>NSE price band changes</b><p>Upload NSE’s eq_band_changes CSV before the open. Widened EQ stocks are added to the scan, and plans are kept inside each changed stock’s circuit limits. A band change is never a buy or sell signal.</p></div>
+        <label>Effective date<input type="date" value={bandDate} onChange={(event) => setBandDate(event.target.value)} /></label>
+        <button type="button" className="band-upload-button" disabled={bandBusy} onClick={() => bandFile.current?.click()}>{bandBusy ? 'Uploading…' : 'Upload band CSV'}</button>
+        <input hidden ref={bandFile} type="file" accept=".csv" onChange={(event) => void uploadBands(event.target.files?.[0])} />
+      </div>
+      <p className="band-status" role="status">{bandReport === undefined ? 'Checking the NSE price band report…'
+        : bandReport === null ? `No price band report for ${bandDate}.${bandDate === todayIst() ? ' Today’s scan will not use bands or circuit limits.' : ''}`
+          : `${bandReport.changes.length} band changes for ${bandReport.effectiveDate}: ${intradayBands.length} EQ stocks shown below${otherSeries > 0 ? `, ${otherSeries} BE, ST or SM stocks left out because they are not intraday series` : ''}.`}</p>
+      {intradayBands.length > 0 && <div className="engine-table band-table"><table>
+        <thead><tr><th>Stock</th><th>Band</th><th>Change</th><th>Screening priority</th></tr></thead>
+        <tbody>{intradayBands.map((change) => <tr key={change.symbol}><th scope="row">{change.symbol}<small>{change.securityName}</small></th>
+          <td><Band value={change} /></td><td>{change.changePercentagePoints > 0 ? '+' : ''}{change.changePercentagePoints} pp</td>
+          <td className={`band-priority ${change.priority.toLowerCase()}`}>{BAND_LABEL[change.priority]}</td></tr>)}</tbody>
+      </table></div>}
     </section>
 
     <section className="qualified-panel" aria-busy={running === 'LEVEL_ONE'}>
@@ -127,13 +182,14 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
         ? 'The local Ollama model can take a few minutes.' : 'Select Get the Pre-open Qualified Stocks to start.'}</p></div></div>
         : <div className="engine-table"><table>
           <thead><tr><th><input type="checkbox" aria-label="Select all stocks for Level 2" checked={allSelected} disabled={Boolean(running)}
-            onChange={() => setSelected(allSelected ? [] : run.stocks.map((stock) => stock.mover.symbol))} /></th><th>Rank</th><th>Stock</th><th>Previous close</th><th>Pre-open price</th><th>Change</th><th>Auction volume</th><th>Bias</th><th>Score</th><th>Level 1 analysis</th></tr></thead>
+            onChange={() => setSelected(allSelected ? [] : run.stocks.map((stock) => stock.mover.symbol))} /></th><th>Rank</th><th>Stock</th><th>Previous close</th><th>Pre-open price</th><th>Change</th><th>Auction volume</th><th>Band</th><th>Bias</th><th>Score</th><th>Level 1 analysis</th></tr></thead>
           <tbody>{run.stocks.map(({ rank, mover, bias, score, analysis }) => <tr key={mover.symbol} className={selected.includes(mover.symbol) ? 'selected' : ''}>
             <td><input type="checkbox" aria-label={`Select ${mover.symbol} for Level 2`} checked={selected.includes(mover.symbol)}
               disabled={Boolean(running)} onChange={() => toggle(mover.symbol)} /></td><td>{rank}</td><th scope="row">{mover.symbol}<small>{mover.side === 'GAINER' ? 'Gainer' : 'Loser'}</small></th>
             <td>{rupees(mover.previousClose)}</td><td>{rupees(mover.preOpenPrice)}</td>
             <td className={mover.percentChange > 0 ? 'positive' : 'negative'}>{mover.percentChange > 0 ? '+' : ''}{mover.percentChange.toFixed(2)}%</td>
             <td>{mover.auctionVolume?.toLocaleString('en-IN') ?? '—'}</td>
+            <td>{mover.priceBand ? <Band value={mover.priceBand} /> : '—'}</td>
             <td><Direction value={bias} /></td><td><b>{score}</b></td><td className="analysis">{analysis}</td>
           </tr>)}</tbody>
         </table></div>}
@@ -153,11 +209,14 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
       {fromEarlierScan && <p className="engine-note">These plans and their ranks are from an earlier scan today. They stay here until you run Level 2 on the new ranking.</p>}
       {scalps.length === 0 ? <div className="screener-empty"><i>◎</i><div><b>No scalping plans yet</b><p>{running === 'LEVEL_TWO'
         ? 'Each plan appears here as soon as it is ready.' : 'Select stocks in the Level 1 ranking, then run Level 2 analysis.'}</p></div></div>
-        : <div className="scalp-list">{scalps.map(({ plan, windowStart, windowEnd }) => <article key={plan.symbol} className={plan.decision === 'NO_TRADE' ? 'no-trade' : ''}>
+        : <div className="scalp-list">{scalps.map(({ plan, windowStart, windowEnd }) => <article key={plan.symbol} className={plan.decision === 'NO_TRADE' ? 'no-trade' : plan.circuitRisk ? 'circuit-risk' : ''}>
           <header><span>#{plan.levelOneRank}</span><h4>{plan.symbol}</h4><Direction value={plan.decision} /><small>{plan.conviction.toLowerCase()} conviction</small></header>
+          {plan.circuitRisk && <div className="circuit-risk-alert" role="alert"><b>⚠ Circuit risk · {plan.circuitRisk.side === 'UPPER' ? 'upper' : 'lower'} circuit {rupees(plan.circuitRisk.limit)}</b>
+            <p>{plan.circuitRisk.warning}</p></div>}
           {plan.levelOneConflict && plan.levelOneBias && <div className="level-conflict"><b>Conflicts with Level 1</b>
             <p>Level 1: <Direction value={plan.levelOneBias} /> Haiku: <Direction value={plan.decision} /></p><p>{plan.levelOneConflict}</p></div>}
           {plan.decision !== 'NO_TRADE' && <dl className="scalp-prices"><div><dt>Entry</dt><dd>{rupees(plan.entry)}</dd></div><div><dt>Stop</dt><dd>{rupees(plan.stopLoss)}</dd></div><div><dt>Target</dt><dd>{rupees(plan.target)}</dd></div><div><dt>Reward : risk</dt><dd>{plan.riskReward?.toFixed(2)}</dd></div></dl>}
+          {plan.circuitLimits && <p className="circuit-limits">Circuit limits {rupees(plan.circuitLimits.lower)} to {rupees(plan.circuitLimits.upper)} · {plan.circuitLimits.bandPercent}% band</p>}
           <dl><dt>Trigger</dt><dd>{plan.trigger}</dd><dt>Why</dt><dd>{plan.rationale}</dd><dt>Risk</dt><dd>{plan.risk}</dd></dl>
           <small>Planned for {windowStart} to {windowEnd} IST from {plan.previousSessionCandles} candles of {plan.previousSession}</small>
         </article>)}</div>}

@@ -10,6 +10,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.predictiveedge.chart.application.NsePriceBandChanges.BandChange;
+import org.predictiveedge.chart.application.PreOpenScalp.CircuitLimits;
 import org.predictiveedge.chart.application.PreOpenScalp.Direction;
 import org.predictiveedge.chart.application.PreOpenScalp.FiveMinuteCandle;
 import org.predictiveedge.chart.application.PreOpenScalp.Mover;
@@ -28,15 +30,17 @@ class PreOpenScalpAgentsTest {
                 {"gainers":[{"symbol":"UP","analysis":"Gap 5.00%.","bias":"LONG","score":140}],
                  "losers":[{"symbol":"DOWN","analysis":"Gap -5.00%.","bias":"SHORT","score":60}]}
                 """;
+        var widened = BandChange.of("DOWN", "EQ", "Down", new BigDecimal("5"), new BigDecimal("20"));
         var selections = new OllamaPreOpenLevelOne(json, transport, "qwen3:8b")
-                .select(List.of(mover("UP", Side.GAINER, 200_000L)), 1, List.of(mover("DOWN", Side.LOSER, null)), 1);
+                .select(List.of(mover("UP", Side.GAINER, 200_000L, null)), 1,
+                        List.of(mover("DOWN", Side.LOSER, null, widened)), 1);
 
         assertThat(selections).extracting(value -> value.bias()).containsExactly(Direction.LONG, Direction.SHORT);
         assertThat(selections.getFirst().score()).isEqualTo(100);
         JsonNode losers = transport.schema.path("properties").path("losers");
         assertThat(losers.path("minItems").asInt()).isEqualTo(1);
         assertThat(losers.at("/items/properties/symbol/enum")).containsExactly(json.getNodeFactory().textNode("DOWN"));
-        assertThat(transport.prompt).contains("UP,100,105,5.00,210.0").contains("DOWN,100,105,5.00,na");
+        assertThat(transport.prompt).contains("UP,100,105,5.00,210.0,none").contains("DOWN,100,105,5.00,na,5->20");
     }
 
     @Test
@@ -58,6 +62,8 @@ class PreOpenScalpAgentsTest {
                 .isEqualTo("[\"09:15\",99,101,98,100,500]");
         assertThat(stock.at("/previous_session/date").asText()).isEqualTo("2026-12-09");
         assertThat(stock.at("/earlier_sessions/0/date").asText()).isEqualTo("2026-12-08");
+        assertThat(stock.at("/pre_open/price_band/to_percent").asInt()).isEqualTo(10);
+        assertThat(stock.at("/pre_open/circuit_limits/upper").decimalValue()).isEqualByComparingTo("110");
     }
 
     @Test
@@ -71,17 +77,18 @@ class PreOpenScalpAgentsTest {
         return new OpenRouterPreOpenLevelTwo(json, () -> transport, "anthropic/claude-haiku-5.5");
     }
 
-    private static Mover mover(String symbol, Side side, Long volume) {
+    private static Mover mover(String symbol, Side side, Long volume, BandChange band) {
         return new Mover(symbol, side, new BigDecimal("100"), new BigDecimal("105"), new BigDecimal("5.00"), volume,
-                null, null);
+                null, null, band);
     }
 
     private static StockContext context() {
         BigDecimal hundred = new BigDecimal("100");
-        return new StockContext(new SelectedStock(1, mover("UP", Side.GAINER, null), Direction.LONG, 80, "Gap"),
+        var band = BandChange.of("UP", "EQ", "Up", new BigDecimal("5"), new BigDecimal("10"));
+        return new StockContext(new SelectedStock(1, mover("UP", Side.GAINER, null, band), Direction.LONG, 80, "Gap"),
                 session(9), hundred, hundred, hundred, hundred, List.of(new FiveMinuteCandle("09:15",
                         new BigDecimal("99"), new BigDecimal("101"), new BigDecimal("98"), hundred, 500)),
-                List.of(session(8)));
+                List.of(session(8)), new CircuitLimits(BigDecimal.TEN, new BigDecimal("90"), new BigDecimal("110")));
     }
 
     private static SessionSummary session(int day) {

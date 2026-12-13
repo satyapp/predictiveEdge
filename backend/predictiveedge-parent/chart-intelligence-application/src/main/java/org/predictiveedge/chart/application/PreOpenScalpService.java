@@ -12,7 +12,9 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
@@ -27,7 +29,13 @@ import org.predictiveedge.broker.domain.MarketDataInstrumentKind;
 import org.predictiveedge.broker.spi.BrokerContext;
 import org.predictiveedge.broker.spi.HistoricalMarketDataProvider;
 import org.predictiveedge.broker.spi.LiveMarketDataInstrumentResolver;
+import org.predictiveedge.chart.application.NsePriceBandChanges.BandChange;
+import org.predictiveedge.chart.application.NsePriceBandChanges.ChangeType;
+import org.predictiveedge.chart.application.NsePriceBandChanges.DailyChanges;
 import org.predictiveedge.chart.application.PreOpenQuoteSource.PreOpenQuote;
+import org.predictiveedge.chart.application.PreOpenScalp.CircuitLimits;
+import org.predictiveedge.chart.application.PreOpenScalp.CircuitRisk;
+import org.predictiveedge.chart.application.PreOpenScalp.CircuitSide;
 import org.predictiveedge.chart.application.PreOpenScalp.Direction;
 import org.predictiveedge.chart.application.PreOpenScalp.FiveMinuteCandle;
 import org.predictiveedge.chart.application.PreOpenScalp.LevelOneRun;
@@ -45,6 +53,9 @@ import org.predictiveedge.chart.application.PreOpenScalp.StockContext;
 /**
  * Finds Nifty 500 pre-open movers and runs both AI levels. Level 1 selects and ranks the movers. Level 2 plans a
  * 9:15 to 9:45 AM scalp for a stock the user picks, from earlier sessions only.
+ *
+ * <p>When the user uploaded today's NSE price band report, EQ stocks whose band was widened are scanned too, every
+ * mover carries its band revision as evidence, and a plan that runs into a circuit is flagged as a strong risk.
  */
 public final class PreOpenScalpService {
     static final int SELECTED_STOCKS = 20;
@@ -68,6 +79,7 @@ public final class PreOpenScalpService {
     private final Nifty500Universe universe;
     private final Supplier<PreOpenQuoteSource> quotes;
     private final FyersIntradayApprovals approvals;
+    private final NsePriceBandChanges bands;
     private final PreOpenLevelOnePort levelOne;
     private final PreOpenLevelTwoPort levelTwo;
     private final LiveMarketDataInstrumentResolver instruments;
@@ -76,11 +88,13 @@ public final class PreOpenScalpService {
 
     /** @param quotes supplies null when no pre-open price source is configured */
     public PreOpenScalpService(Nifty500Universe universe, Supplier<PreOpenQuoteSource> quotes,
-            FyersIntradayApprovals approvals, PreOpenLevelOnePort levelOne, PreOpenLevelTwoPort levelTwo,
-            LiveMarketDataInstrumentResolver instruments, HistoricalMarketDataProvider history, Clock clock) {
+            FyersIntradayApprovals approvals, NsePriceBandChanges bands, PreOpenLevelOnePort levelOne,
+            PreOpenLevelTwoPort levelTwo, LiveMarketDataInstrumentResolver instruments,
+            HistoricalMarketDataProvider history, Clock clock) {
         this.universe = Objects.requireNonNull(universe);
         this.quotes = Objects.requireNonNull(quotes);
         this.approvals = Objects.requireNonNull(approvals);
+        this.bands = Objects.requireNonNull(bands);
         this.levelOne = Objects.requireNonNull(levelOne);
         this.levelTwo = Objects.requireNonNull(levelTwo);
         this.instruments = Objects.requireNonNull(instruments);
@@ -99,15 +113,35 @@ public final class PreOpenScalpService {
         PreOpenQuoteSource source = quotes.get();
         if (source == null) throw new IllegalStateException("Pre-open prices need the FYERS connection to be enabled.");
 
-        Set<String> symbols = universe.equitySymbols();
+        Set<String> nifty = universe.equitySymbols();
         var warnings = new ArrayList<String>();
+        DailyChanges bandReport = bands.find(userId, tradingDate).orElse(null);
+        Map<String, BandChange> bandChanges = bandReport == null ? Map.of() : bandReport.changes().stream()
+                .filter(BandChange::intradaySeries)
+                .collect(Collectors.toUnmodifiableMap(BandChange::symbol, change -> change));
+        // A widened band is found before the open, instead of waiting for the stock to show up among the movers.
+        var widened = bandChanges.values().stream()
+                .filter(change -> change.changeType() == ChangeType.RELAXATION && !nifty.contains(change.symbol()))
+                .map(BandChange::symbol).sorted().toList();
+        var scanned = new LinkedHashSet<>(nifty);
+        scanned.addAll(widened);
+        Set<String> symbols = Set.copyOf(scanned);
         var approved = approvals.findLatestOnOrBefore(userId, tradingDate).orElse(null);
         if (approved != null) {
             symbols = symbols.stream().filter(approved.symbols()::contains).collect(Collectors.toUnmodifiableSet());
             if (symbols.isEmpty())
-                throw new IllegalArgumentException("No Nifty 500 stock is in your FYERS-approved intraday list.");
-            warnings.add("Only the " + symbols.size() + " Nifty 500 stocks in your FYERS-approved intraday list of "
+                throw new IllegalArgumentException("No stock to scan is in your FYERS-approved intraday list.");
+            warnings.add("Only the " + symbols.size() + " stocks in your FYERS-approved intraday list of "
                     + approved.tradingDate() + " were scanned.");
+        }
+        if (bandReport == null)
+            warnings.add("No NSE price band report was uploaded for " + tradingDate
+                    + ", so band changes and circuit limits were not used.");
+        else {
+            var added = widened.stream().filter(symbols::contains).toList();
+            if (!added.isEmpty())
+                warnings.add("Also scanned " + added.size() + " EQ stocks outside the Nifty 500 whose price band was "
+                        + "widened today: " + String.join(", ", added) + ". Check their liquidity before you trade.");
         }
         boolean sessionOpen = phase == Phase.WINDOW_OPEN || phase == Phase.REVIEW_ONLY;
         List<PreOpenQuote> priced = source.fetch(userId, symbols, tradingDate, sessionOpen);
@@ -117,8 +151,8 @@ public final class PreOpenScalpService {
             throw new IllegalStateException("FYERS has today's pre-open price for only " + priced.size() + " of "
                     + symbols.size() + " stocks. Try again after 9:08 AM IST on a trading day.");
 
-        List<Mover> gainers = movers(priced, Side.GAINER);
-        List<Mover> losers = movers(priced, Side.LOSER);
+        List<Mover> gainers = movers(priced, Side.GAINER, bandChanges);
+        List<Mover> losers = movers(priced, Side.LOSER, bandChanges);
         if (gainers.isEmpty() && losers.isEmpty())
             throw new IllegalStateException("No Nifty 500 stock has moved in the pre-open session yet.");
         int half = SELECTED_STOCKS / 2;
@@ -145,7 +179,7 @@ public final class PreOpenScalpService {
         SelectedStock stock = run.stocks().stream().filter(value -> value.mover().symbol().equals(symbol)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException(symbol + " is not in this Level 1 ranking."));
         StockContext context = stockContext(BrokerContext.withoutCredentials(userId, brokerAccountId), stock,
-                run.tradingDate());
+                run.tradingDate(), circuitLimits(stock.mover()));
         ScalpPlan plan = plan(context, levelTwo.plan(run.tradingDate(), context));
         return new LevelTwoRun(run.tradingDate(), clock.instant(), levelTwo.model(), CANDLE_TIME.format(WINDOW_START),
                 CANDLE_TIME.format(WINDOW_END), plan);
@@ -160,10 +194,11 @@ public final class PreOpenScalpService {
     }
 
     /** The largest movers on one side, largest first. */
-    private static List<Mover> movers(List<PreOpenQuote> quotes, Side side) {
+    private static List<Mover> movers(List<PreOpenQuote> quotes, Side side, Map<String, BandChange> bands) {
         int sign = side == Side.GAINER ? 1 : -1;
         return quotes.stream().map(quote -> new Mover(quote.symbol(), side, quote.previousClose(),
-                        quote.preOpenPrice(), percentChange(quote), quote.auctionVolume(), quote.bid(), quote.ask()))
+                        quote.preOpenPrice(), percentChange(quote), quote.auctionVolume(), quote.bid(), quote.ask(),
+                        bands.get(quote.symbol())))
                 .filter(mover -> mover.percentChange().signum() == sign)
                 .sorted(Comparator.comparing((Mover mover) -> mover.percentChange().abs()).reversed()
                         .thenComparing(Mover::symbol))
@@ -193,7 +228,18 @@ public final class PreOpenScalpService {
         return List.copyOf(selected);
     }
 
-    private StockContext stockContext(BrokerContext context, SelectedStock stock, LocalDate tradingDate) {
+    /** Known only for a stock whose band changed today, because the report lists only revised bands. */
+    static CircuitLimits circuitLimits(Mover mover) {
+        if (mover.priceBand() == null) return null;
+        BigDecimal band = mover.priceBand().toPercent();
+        BigDecimal move = mover.previousClose().multiply(band).divide(BigDecimal.valueOf(100), 4, RoundingMode.HALF_UP);
+        // Rounded inwards, so a price that passes the check is never past the exchange's limit.
+        return new CircuitLimits(band, mover.previousClose().subtract(move).setScale(2, RoundingMode.CEILING),
+                mover.previousClose().add(move).setScale(2, RoundingMode.FLOOR));
+    }
+
+    private StockContext stockContext(BrokerContext context, SelectedStock stock, LocalDate tradingDate,
+            CircuitLimits limits) {
         Mover mover = stock.mover();
         var resolved = instruments.resolve(context, List.of(new Instrument("NSE", mover.symbol()))).getFirst();
         if (resolved.kind() != MarketDataInstrumentKind.EQUITY)
@@ -225,13 +271,14 @@ public final class PreOpenScalpService {
                         CANDLE_TIME.format(marketTime(candle)), candle.open(), candle.high(), candle.low(),
                         candle.close(), candle.volume())).toList(),
                 sessions.entrySet().stream().skip(1).limit(EARLIER_SESSIONS)
-                        .map(session -> summary(session.getKey(), session.getValue())).toList());
+                        .map(session -> summary(session.getKey(), session.getValue())).toList(), limits);
     }
 
     /** Keeps the model's trade only when its prices are consistent with its direction and the pre-open price. */
     private static ScalpPlan plan(StockContext context, PlanDraft draft) {
         SelectedStock stock = context.stock();
-        String problem = draft.decision() == Direction.NO_TRADE ? null : priceProblem(draft, stock.mover().preOpenPrice());
+        String problem = draft.decision() == Direction.NO_TRADE ? null
+                : priceProblem(draft, stock.mover().preOpenPrice());
         boolean trade = draft.decision() != Direction.NO_TRADE && problem == null;
         BigDecimal riskReward = trade ? draft.target().subtract(draft.entry()).abs()
                 .divide(draft.entry().subtract(draft.stopLoss()).abs(), 2, RoundingMode.HALF_UP) : null;
@@ -240,7 +287,8 @@ public final class PreOpenScalpService {
                 trade ? draft.stopLoss() : null, trade ? draft.target() : null, riskReward, draft.conviction(),
                 problem == null ? draft.trigger() : "No trade. " + problem, draft.rationale(), draft.risk(),
                 context.previousSession().date(), context.previousCandles().size(), stock.bias(),
-                trade ? conflict(stock.bias(), draft) : null);
+                trade ? conflict(stock.bias(), draft) : null, context.circuitLimits(),
+                trade ? circuitRisk(draft, context.circuitLimits()) : null);
     }
 
     /** The directions decide whether there is a conflict, not the model's text. */
@@ -261,6 +309,51 @@ public final class PreOpenScalpService {
             return "Level 2 returned an entry more than 5% away from the pre-open price.";
         return null;
     }
+
+    /**
+     * Flags a trade whose room to the circuit in its own direction is smaller than its risk to the stop, or whose
+     * prices are past a circuit. The code writes the warning, so it does not depend on the model noticing.
+     */
+    static CircuitRisk circuitRisk(PlanDraft draft, CircuitLimits limits) {
+        if (limits == null) return null;
+        boolean longTrade = draft.decision() == Direction.LONG;
+        CircuitSide side = longTrade ? CircuitSide.UPPER : CircuitSide.LOWER;
+        BigDecimal limit = longTrade ? limits.upper() : limits.lower();
+        BigDecimal otherLimit = longTrade ? limits.lower() : limits.upper();
+        String name = side.name().toLowerCase(java.util.Locale.ROOT);
+        String otherName = longTrade ? "lower" : "upper";
+        int sign = longTrade ? 1 : -1;
+        BigDecimal room = limit.subtract(draft.entry()).multiply(BigDecimal.valueOf(sign)).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal risk = draft.entry().subtract(draft.stopLoss()).abs();
+
+        var reasons = new ArrayList<String>();
+        if (draft.entry().subtract(limit).multiply(BigDecimal.valueOf(sign)).signum() > 0)
+            reasons.add("The entry " + rupees(draft.entry()) + " is beyond the " + name + " circuit, so the order cannot fill.");
+        if (draft.target().subtract(limit).multiply(BigDecimal.valueOf(sign)).signum() > 0)
+            reasons.add("The target " + rupees(draft.target()) + " is beyond the " + name
+                    + " circuit, so it cannot be reached today.");
+        if (otherLimit.subtract(draft.stopLoss()).multiply(BigDecimal.valueOf(sign)).signum() > 0)
+            reasons.add("The stop " + rupees(draft.stopLoss()) + " is beyond the " + otherName
+                    + " circuit, so it cannot trigger.");
+        boolean tooLittleRoom = room.compareTo(risk) < 0;
+        if (reasons.isEmpty() && !tooLittleRoom) return null;
+
+        BigDecimal roomPercent = room.multiply(BigDecimal.valueOf(100)).divide(draft.entry(), 2, RoundingMode.HALF_UP);
+        var warning = new StringBuilder("Strong risk: this " + draft.decision().name() + " trade is at its " + name
+                + " circuit of " + rupees(limit) + " (" + limits.bandPercent().toPlainString() + "% band). ");
+        warning.append(room.signum() <= 0
+                ? "The entry is already at or past the circuit, so there is no room for profit. "
+                : "There is only " + rupees(room) + " (" + roomPercent.toPlainString() + "%) of room "
+                        + (longTrade ? "above" : "below") + " the entry"
+                        + (tooLittleRoom ? ", less than the " + rupees(risk.setScale(2, RoundingMode.HALF_UP))
+                                + " risk to the stop, so the recommendation does not have sufficient room for profit. "
+                                : ". "));
+        reasons.forEach(reason -> warning.append(reason).append(' '));
+        warning.append("The stock may freeze at the circuit and leave no exit.");
+        return new CircuitRisk(side, limit, room, roomPercent, warning.toString());
+    }
+
+    private static String rupees(BigDecimal value) { return "₹" + value.setScale(2, RoundingMode.HALF_UP).toPlainString(); }
 
     private static SessionSummary summary(LocalDate date, List<Candle> candles) {
         return new SessionSummary(date, candles.getFirst().open(), high(candles), low(candles),

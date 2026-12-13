@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { loadLatestPreOpenScan, PreOpenLevelTwoResult, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, withResult } from './preOpenScalp';
+import { bandReportDate, loadLatestPreOpenScan, PreOpenLevelTwoResult, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, withResult } from './preOpenScalp';
 
 vi.mock('./auth', () => ({ authenticatedFetch: (path: string, init: RequestInit) => fetch(path, init) }));
 
 describe('pre-open scan', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('reads the effective date from NSE’s band report file name', () => {
+    expect(bandReportDate('eq_band_changes_14122026.csv')).toBe('2026-12-14');
+    expect(bandReportDate('bands.csv')).toBeNull();
+  });
 
   it('analyses the next stock only after the previous one finishes, even when it fails', async () => {
     const events: string[] = [];

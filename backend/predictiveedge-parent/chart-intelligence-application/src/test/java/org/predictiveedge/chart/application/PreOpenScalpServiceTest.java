@@ -40,6 +40,7 @@ class PreOpenScalpServiceTest {
 
     private List<PreOpenQuote> quotes = quotes(30, 30);
     private FyersIntradayApprovals.DailyList approved;
+    private NsePriceBandChanges.DailyChanges bandReport;
     private int previousClose = 100;
     private final List<HistoricalDataRequest> historyRequests = new ArrayList<>();
     private final List<StockContext> levelTwoStocks = new ArrayList<>();
@@ -60,7 +61,55 @@ class PreOpenScalpServiceTest {
                 .containsExactlyElementsOf(IntStream.rangeClosed(1, 20).boxed().toList());
         assertThat(run.stocks()).extracting(PreOpenScalp.SelectedStock::score)
                 .isSortedAccordingTo(java.util.Comparator.reverseOrder());
-        assertThat(run.warnings()).isEmpty();
+        assertThat(run.warnings()).singleElement().asString().contains("No NSE price band report");
+    }
+
+    @Test
+    void scansWidenedEquityStocksOutsideTheNiftyAndCarriesEachBandChange() {
+        bandReport = bands(band("SMALL", "EQ", "5", "20"), band("TFT", "BE", "5", "20"), band("G1", "EQ", "5", "10"),
+                band("NARROW", "EQ", "10", "5"));
+        quotes.add(quote("SMALL", 104));
+        quotes.add(quote("TFT", 104.5));
+        quotes.add(quote("NARROW", 104.6));
+
+        LevelOneRun run = service("09:10").runLevelOne(USER);
+
+        assertThat(run.universeStocks()).isEqualTo(61);
+        assertThat(run.stocks()).extracting(stock -> stock.mover().symbol()).contains("SMALL", "G1")
+                .doesNotContain("TFT", "NARROW");
+        assertThat(run.stocks()).filteredOn(stock -> stock.mover().symbol().equals("G1")).singleElement()
+                .satisfies(stock -> assertThat(stock.mover().priceBand().priority())
+                        .isEqualTo(NsePriceBandChanges.Priority.MEDIUM));
+        assertThat(run.warnings()).anyMatch(warning -> warning.contains("outside the Nifty 500")
+                && warning.contains("SMALL"));
+    }
+
+    @Test
+    void keepsAPlanThatRunsIntoTheCircuitAndFlagsItAsAStrongRisk() {
+        bandReport = bands(band("G1", "EQ", "5", "2"));
+        draft = plan(Direction.LONG, "101", "100", "103");
+        ScalpPlan pastTheCircuit = planFirstGainer();
+        assertThat(pastTheCircuit.decision()).isEqualTo(Direction.LONG);
+        assertThat(pastTheCircuit.entry()).isEqualByComparingTo("101");
+        assertThat(pastTheCircuit.circuitLimits().upper()).isEqualByComparingTo("102");
+        assertThat(pastTheCircuit.circuitRisk().side()).isEqualTo(PreOpenScalp.CircuitSide.UPPER);
+        assertThat(pastTheCircuit.circuitRisk().warning()).startsWith("Strong risk: this LONG trade is at its upper circuit of ₹102.00")
+                .contains("The target ₹103.00 is beyond the upper circuit");
+
+        draft = plan(Direction.LONG, "101.8", "101", "102");
+        ScalpPlan tooLittleRoom = planFirstGainer();
+        assertThat(tooLittleRoom.decision()).isEqualTo(Direction.LONG);
+        assertThat(tooLittleRoom.circuitRisk().room()).isEqualByComparingTo("0.2");
+        assertThat(tooLittleRoom.circuitRisk().warning()).contains("only ₹0.20 (0.20%) of room above the entry")
+                .contains("less than the ₹0.80 risk to the stop")
+                .contains("does not have sufficient room for profit");
+
+        draft = plan(Direction.SHORT, "99", "100", "97");
+        assertThat(planFirstGainer().circuitRisk().warning()).contains("SHORT trade is at its lower circuit of ₹98.00")
+                .contains("The target ₹97.00 is beyond the lower circuit");
+
+        draft = plan(Direction.LONG, "101", "100.5", "102");
+        assertThat(planFirstGainer().circuitRisk()).isNull();
     }
 
     @Test
@@ -192,10 +241,16 @@ class PreOpenScalpServiceTest {
                 return Optional.ofNullable(approved);
             }
         }, clock);
+        var bands = new NsePriceBandChanges(new NsePriceBandChanges.Store() {
+            @Override public void save(UUID user, NsePriceBandChanges.DailyChanges changes) { }
+            @Override public Optional<NsePriceBandChanges.DailyChanges> find(UUID user, LocalDate date) {
+                return Optional.ofNullable(bandReport).filter(report -> report.effectiveDate().equals(date));
+            }
+        }, clock);
         return new PreOpenScalpService(() -> universe, () -> (user, symbols, date, open) -> {
             sessionOpen = open;
             return quotes.stream().filter(quote -> symbols.contains(quote.symbol())).toList();
-        }, approvals, levelOne(), levelTwo(), (context, instruments) -> instruments.stream()
+        }, approvals, bands, levelOne(), levelTwo(), (context, instruments) -> instruments.stream()
                 .map(instrument -> new LiveMarketDataInstrument(instrument, "NSE:" + instrument.symbol() + "-EQ",
                         MarketDataInstrumentKind.EQUITY)).toList(), (context, request) -> {
             historyRequests.add(request);
@@ -232,6 +287,14 @@ class PreOpenScalpServiceTest {
     private PlanDraft plan(Direction direction, String entry, String stop, String target) {
         return new PlanDraft(direction, number(entry), number(stop), number(target), Conviction.MEDIUM,
                 "Break of 101", "Previous high", "Gap fill", conflict);
+    }
+
+    private static NsePriceBandChanges.DailyChanges bands(NsePriceBandChanges.BandChange... changes) {
+        return new NsePriceBandChanges.DailyChanges(TODAY, List.of(changes), Instant.EPOCH);
+    }
+
+    private static NsePriceBandChanges.BandChange band(String symbol, String series, String from, String to) {
+        return NsePriceBandChanges.BandChange.of(symbol, series, symbol, new BigDecimal(from), new BigDecimal(to));
     }
 
     private static BigDecimal number(String value) { return value == null ? null : new BigDecimal(value); }

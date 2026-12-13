@@ -31,13 +31,18 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
             - A higher tradedValueLakh than the other rows is better. A very low tradedValueLakh is a reason to leave
               the stock out. When it is "na", compare the stocks on price only.
             - A gap between 1.5 and 6 percent is easier to trade than a gap above 8 percent, which often reverses.
+            - priceBand is today's NSE price band revision as old->new percent, or "none" when it did not change.
+              It is never a direction. A widened band lets the stock move further and slightly favours it over an
+              otherwise equal stock. A narrowed band raises the risk of being stuck at a circuit and counts against
+              it, more so when the gap is already close to the new band. Weigh it lightly, after the move and the
+              tradedValueLakh.
 
             bias is the direction you expect in the window: LONG, SHORT or NO_TRADE. A gainer can be SHORT and a loser
             can be LONG when the gap looks stretched.
             score is setup strength from 0 to 100, not a probability. Use the full range and give different stocks
             different scores.
             analysis is one sentence of at most 20 words. It must quote the stock's percentChange and, unless it is
-            "na", its tradedValueLakh, and say why the stock was chosen.
+            "na", its tradedValueLakh, and say why the stock was chosen. Mention priceBand only when it is not "none".
             Use only the supplied numbers. Never invent news, prices or levels. Use each symbol once.
             """;
 
@@ -90,10 +95,16 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
         item.putArray("required").add("symbol").add("analysis").add("bias").add("score");
 
         prompt.append('\n').append(name.toUpperCase(java.util.Locale.ROOT))
-                .append("\nsymbol,previousClose,preOpenPrice,percentChange,tradedValueLakh\n");
+                .append("\nsymbol,previousClose,preOpenPrice,percentChange,tradedValueLakh,priceBand\n");
         movers.forEach(mover -> prompt.append(String.join(",", mover.symbol(), mover.previousClose().toPlainString(),
-                mover.preOpenPrice().toPlainString(), mover.percentChange().toPlainString(), tradedValue(mover)))
-                .append('\n'));
+                mover.preOpenPrice().toPlainString(), mover.percentChange().toPlainString(), tradedValue(mover),
+                priceBand(mover))).append('\n'));
+    }
+
+    private static String priceBand(Mover mover) {
+        var band = mover.priceBand();
+        return band == null ? "none"
+                : band.fromPercent().toPlainString() + "->" + band.toPercent().toPlainString();
     }
 
     private static String tradedValue(Mover mover) {

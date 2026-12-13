@@ -44,6 +44,14 @@ final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
                guide. Place the entry so that the target is farther from it than the stop.
             LONG needs stop_loss < entry < target. SHORT needs target < entry < stop_loss.
 
+            pre_open.price_band, when present, is today's NSE price band revision, and pre_open.circuit_limits are the
+            lowest and highest prices the stock can trade at today. The band says how far the stock may move, never
+            which way, so it does not decide the direction. Keep entry, stop_loss and target inside the circuit
+            limits. When the pre-open price is already close to one limit, a trade towards that limit has little
+            room for profit and may freeze at the circuit with no exit, so prefer the other side or set conviction
+            to LOW and say so in risk. A plan that runs into a circuit is shown to the user as a strong risk.
+            Without price_band the band is unknown, so ignore circuits.
+
             rationale names the levels that decided the direction. level_one_conflict explains, when your direction
             differs from the Level 1 bias, which evidence Level 1 did not have or weighed wrongly and why your direction
             is better supported. A conflict never means no plan. Leave it an empty string when the directions are the
@@ -91,6 +99,14 @@ final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
         row.putObject("pre_open").put("side", mover.side().name()).put("previous_close", mover.previousClose())
                 .put("price", mover.preOpenPrice()).put("percent_change", mover.percentChange())
                 .put("auction_volume", mover.auctionVolume()).put("bid", mover.bid()).put("ask", mover.ask());
+        if (mover.priceBand() != null) {
+            ObjectNode preOpen = (ObjectNode) row.get("pre_open");
+            var band = mover.priceBand();
+            preOpen.putObject("price_band").put("from_percent", band.fromPercent()).put("to_percent", band.toPercent())
+                    .put("change_type", band.changeType().name());
+            if (context.circuitLimits() != null) preOpen.putObject("circuit_limits")
+                    .put("lower", context.circuitLimits().lower()).put("upper", context.circuitLimits().upper());
+        }
         row.putObject("level_one").put("rank", selected.rank()).put("bias", selected.bias().name())
                 .put("score", selected.score()).put("analysis", selected.analysis());
         ObjectNode previous = row.putObject("previous_session");

@@ -114,7 +114,7 @@ class PreOpenScalpControllerTest {
     private static PreOpenScalp.ScalpPlan plan(String symbol, int rank) {
         return new PreOpenScalp.ScalpPlan(rank, symbol, PreOpenScalp.Side.GAINER, PreOpenScalp.Direction.NO_TRADE,
                 null, null, null, null, PreOpenScalp.Conviction.LOW, "None", "Levels conflict", "Gap fill",
-                TODAY.minusDays(1), 75, PreOpenScalp.Direction.LONG, null);
+                TODAY.minusDays(1), 75, PreOpenScalp.Direction.LONG, null, null, null);
     }
 
     @Test
@@ -147,7 +147,7 @@ class PreOpenScalpControllerTest {
 
     private static LevelOneRun levelOne() {
         var mover = new PreOpenScalp.Mover("INFY", PreOpenScalp.Side.GAINER, new BigDecimal("100"),
-                new BigDecimal("105"), new BigDecimal("5"), 100L, null, null);
+                new BigDecimal("105"), new BigDecimal("5"), 100L, null, null, null);
         return new LevelOneRun(TODAY, Instant.parse("2026-12-10T03:40:00Z"), PreOpenScalp.Phase.FINAL, "ollama:test",
                 500, 498, List.of(new PreOpenScalp.SelectedStock(1, mover, PreOpenScalp.Direction.LONG, 80, "Gap")),
                 List.of());

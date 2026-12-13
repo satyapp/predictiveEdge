@@ -27,8 +27,26 @@ public final class PreOpenScalp {
         REVIEW_ONLY
     }
 
+    /** @param priceBand today's NSE price band revision; null when the band did not change or no report was uploaded */
     public record Mover(String symbol, Side side, BigDecimal previousClose, BigDecimal preOpenPrice,
-            BigDecimal percentChange, Long auctionVolume, BigDecimal bid, BigDecimal ask) { }
+            BigDecimal percentChange, Long auctionVolume, BigDecimal bid, BigDecimal ask,
+            NsePriceBandChanges.BandChange priceBand) { }
+
+    /** The prices a stock cannot trade beyond today: its previous close plus or minus its price band. */
+    public record CircuitLimits(BigDecimal bandPercent, BigDecimal lower, BigDecimal upper) { }
+
+    public enum CircuitSide { UPPER, LOWER }
+
+    /**
+     * A trade that runs into the circuit in its own direction. The plan is kept, so the user sees the idea, but this
+     * strong risk is shown with it.
+     *
+     * @param side the circuit the trade moves towards: upper for LONG, lower for SHORT
+     * @param room how far the entry is from that circuit, in rupees; zero or negative when it is already there
+     * @param roomPercent {@code room} as a percentage of the entry
+     */
+    public record CircuitRisk(CircuitSide side, BigDecimal limit, BigDecimal room, BigDecimal roomPercent,
+            String warning) { }
 
     /** One Level 1 choice. {@code score} compares setups and is not a probability. */
     public record Selection(String symbol, Direction bias, int score, String analysis) { }
@@ -52,12 +70,13 @@ public final class PreOpenScalp {
 
     /**
      * Data for one Level 2 request. It holds only sessions before the trading date. {@code earlierSessions} excludes
-     * the previous session, and its newest session is first.
+     * the previous session, and its newest session is first. {@code circuitLimits} is null when today's band is not
+     * known, which is the case for every stock whose band did not change.
      */
     public record StockContext(SelectedStock stock, SessionSummary previousSession, BigDecimal previousVwap,
             BigDecimal previousWindowHigh, BigDecimal previousWindowLow,
             BigDecimal averageFiveMinuteRange, List<FiveMinuteCandle> previousCandles,
-            List<SessionSummary> earlierSessions) {
+            List<SessionSummary> earlierSessions, CircuitLimits circuitLimits) {
         public StockContext {
             previousCandles = List.copyOf(previousCandles);
             earlierSessions = List.copyOf(earlierSessions);
@@ -72,11 +91,13 @@ public final class PreOpenScalp {
     /**
      * @param levelOneBias the Level 1 direction this plan was compared with; null in plans saved by older versions
      * @param levelOneConflict why Level 2 chose another direction than Level 1; null when they agree
+     * @param circuitLimits the limits the prices were checked against; null when today's band is not known
+     * @param circuitRisk set when the trade runs into a circuit and has too little room for profit; null otherwise
      */
     public record ScalpPlan(int levelOneRank, String symbol, Side side, Direction decision, BigDecimal entry,
             BigDecimal stopLoss, BigDecimal target, BigDecimal riskReward, Conviction conviction, String trigger,
             String rationale, String risk, LocalDate previousSession, int previousSessionCandles,
-            Direction levelOneBias, String levelOneConflict) { }
+            Direction levelOneBias, String levelOneConflict, CircuitLimits circuitLimits, CircuitRisk circuitRisk) { }
 
     /** The Level 2 result for one stock. */
     public record LevelTwoRun(LocalDate tradingDate, Instant generatedAt, String model, String windowStart,
