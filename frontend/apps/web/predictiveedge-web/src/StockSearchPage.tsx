@@ -6,6 +6,7 @@ import { analyzeIntradayOpportunity, LiveMarketScreenDataCopy, LiveMarketScreenS
 import { AutomationCandidate } from './automation';
 import { stockKey, updateDailyAnalysis } from './dailyStockAnalysis';
 import { analyzePreOpenCsv } from './preopen';
+import { describeNseBands, uploadNseBandFile } from './preOpenScalp';
 import { StockRecommendationDialog } from './StockRecommendationDialog';
 import { LevelOneFiaReview, LevelOneFiaReviewCard, loadLevelOneFiaReview } from './LevelOneFiaReviewCard';
 import { AnalysisHorizon, FreshStockViews, horizonLabels, StockAnalysisView, suggestedAnalysisHorizon } from './stockAnalysisViews';
@@ -18,7 +19,9 @@ type SearchRequest = Omit<Parameters<typeof searchIntradayOpportunity>[0], 'acce
 type BrokerSearch = { result: LiveMarketScreenSearchResponse; request: SearchRequest }
   | { auctionStocks: Stock[]; request: SearchRequest };
 type DailyWorkspace = { searches: Record<string, BrokerSearch>; analyzed: AnalyzedStock[]; shortlist: AnalyzedStock[] };
-type FileType = 'Pre Open' | 'Intraday stocks';
+type FileType = 'Pre Open' | 'Intraday stocks' | 'Price Band Change' | 'Security List';
+/** The NSE price band files: Security List is sec_list, Price Band Change is eq_band_changes. */
+const bandFileKinds: Partial<Record<FileType, 'LIST' | 'CHANGES'>> = { 'Security List': 'LIST', 'Price Band Change': 'CHANGES' };
 type DailyApproval = Awaited<ReturnType<typeof loadIntradayApprovals>>;
 const marketDate = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const marketTime = () => new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit'}).format(new Date());
@@ -62,6 +65,8 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
   const [approvals, setApprovals] = useState<Partial<Record<string, DailyApproval>>>({});
   const [approvalsVersion, setApprovalsVersion] = useState(0);
   const [approvalErrors, setApprovalErrors] = useState<Record<string, string>>({});
+  const [bandStatus, setBandStatus] = useState('');
+  const [bandVersion, setBandVersion] = useState(0);
   const [screener,setScreener]=useState('Top Gainers'); const [universe,setUniverse]=useState('NIFTY 500'); const [duration,setDuration]=useState('1 Day');
   const [customSymbols,setCustomSymbols]=useState('');
   const [daily, setDaily] = useState(() => readWorkspace(storageKey));
@@ -113,6 +118,16 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
     }
     return () => controller.abort();
   }, [date, sourceDate, source, session.accessToken, showListOnly, approvalsVersion]);
+  const bandKind = input === 'File' ? bandFileKinds[fileType] : undefined;
+  const showBands = bandKind !== undefined;
+  useEffect(() => {
+    if (!bandKind || !date) return;
+    let current = true;
+    setBandStatus(`Checking the saved ${bandKind === 'LIST' ? 'Security List' : 'Price Band Change report'}…`);
+    void describeNseBands(session.accessToken, date, bandKind).then(text => { if (current) setBandStatus(text); })
+      .catch(failure => { if (current) setBandStatus(failure instanceof Error ? failure.message : 'The NSE price bands could not be checked.'); });
+    return () => { current = false; };
+  }, [bandKind, date, session.accessToken, bandVersion]);
   const selectedStock = qualifiedStocks.find(stock => stock.symbol === selectedSymbol);
   const fiaSelection = selectedStock && source?.request.tradingDate === today && horizon === 'INTRADAY'
     ? { symbol: selectedStock.symbol, category: selectedStock.category, date: today } : undefined;
@@ -177,6 +192,20 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
   const runFileUpload = async () => {
     if (!selectedFile) return setNotice('Choose a CSV file first.');
     if (!date) return setNotice('Choose the trading date for this file.');
+    const kind = bandFileKinds[fileType];
+    if (kind) {
+      setBusy('bands'); setNotice('');
+      try {
+        const saved = await uploadNseBandFile(session.accessToken, selectedFile, date, kind);
+        setDate(saved.effectiveDate); setBandVersion(version => version + 1);
+        setSelectedFile(undefined); setFileName('');
+        if (fileInput.current) fileInput.current.value = '';
+        setNotice(saved.message);
+      } catch (failure) {
+        setNotice(failure instanceof Error ? failure.message : 'NSE price band upload failed.');
+      } finally { setBusy(''); }
+      return;
+    }
     if (fileType === 'Intraday stocks') {
       setBusy('approvals'); setNotice('');
       try {
@@ -311,6 +340,7 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
   };
   const isApprovalUpload = input === 'File' && fileType === 'Intraday stocks';
   const actionLabel = isApprovalUpload ? (busy === 'approvals' ? 'Uploading intraday stocks…' : 'Upload Intraday stocks')
+    : showBands ? (busy === 'bands' ? `Uploading ${fileType}…` : `Upload ${fileType}`)
     : busy === 'upload' ? 'Uploading pre-open CSV…' : busy === 'search' ? 'Loading live FYERS data…'
       : fyers?.connected ? (input === 'File' ? 'Upload Pre Open CSV' : `Click Process "${screener}" Stocks`)
         : 'Connect FYERS in Settings';
@@ -328,18 +358,21 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
         {input === 'File' ? <label>File type <b>*</b><select value={fileType} disabled={!!busy} onChange={event => {
           setFileType(event.target.value as FileType); setSelectedFile(undefined); setFileName('');
           if (fileInput.current) fileInput.current.value = '';
-        }}><option>Pre Open</option><option>Intraday stocks</option></select></label>
+        }}><option>Pre Open</option><option>Intraday stocks</option><option>Price Band Change</option><option>Security List</option></select></label>
           : <label>Screener <b>*</b><select value={screener} onChange={e=>setScreener(e.target.value)}>{screeners.map(v=><option key={v}>{v}</option>)}</select></label>}
         <label>Universe <b>*</b><select value={universe} onChange={e=>setUniverse(e.target.value)}>{['NIFTY 500','NIFTY 200','NIFTY 100','NIFTY 50','All NSE Equities'].map(v=><option key={v}>{v}</option>)}</select></label>
         <label>Duration <b>*</b><select value={duration} onChange={e=>setDuration(e.target.value)}>{['1 Day','1 Week','1 Month','3 Months','6 Months','YTD'].map(v=><option key={v}>{v}</option>)}</select></label></div>
         <div className="ss-search-bottom">{input==='File'?<div><b className="ss-upload-label">Upload File (CSV)</b><div className="ss-drop" onDragOver={e=>e.preventDefault()} onDrop={drop} onClick={()=>fileInput.current?.click()}><span>☁</span><p>{fileName||<>Drag &amp; drop file here or <b>Browse</b></>}</p><small>Supported: .csv (Max 10 MB)</small><input hidden ref={fileInput} type="file" accept=".csv" onChange={fileChanged}/></div></div>:input==='Custom'?<label className="ss-custom-symbols"><b>Stock Symbols</b><input value={customSymbols} onChange={e=>setCustomSymbols(e.target.value.toUpperCase())} placeholder="INFY, ICICIBANK, TCS"/><small>Enter multiple NSE symbols separated by commas.</small></label>:<div className="ss-input-info"><b>Real-Time input</b><p>Use the selected FYERS screener, universe and timeframe to find current candidates.</p></div>}
         <div className="ss-selection"><b>ⓘ &nbsp; Current Selection</b><p>Date: {date} <i/> Input: {input} <i/>
           {input === 'File' ? 'File type: ' + fileType : 'Screener: ' + screener + ' · Universe: ' + universe + ' · Duration: ' + duration}</p>
-          {date && <p role="status">{approvalErrors[date] || (selectedDateApprovals
+          {showBands && <p role="status">{bandStatus}</p>}
+          {bandKind === 'LIST' && <p>Upload NSE’s sec_list CSV after the close. It is saved for the next weekday after the date in its name, because it already holds that day’s bands.</p>}
+          {bandKind === 'CHANGES' && <p>Upload NSE’s eq_band_changes CSV after the close. It is saved for the date in its name, the day the new bands apply.</p>}
+          {date && !showBands && <p role="status">{approvalErrors[date] || (selectedDateApprovals
             ? `${selectedDateApprovals.symbols.length} FYERS-approved intraday stocks from ${selectedDateApprovals.tradingDate}`
             : selectedDateApprovals === null ? 'No FYERS list available for this date. Searches use the selected stock universe.'
               : 'Checking the FYERS intraday list…')}</p>}</div>
-        <button className="ss-primary" onClick={() => isApprovalUpload || fyers?.connected ? void run() : onOpenSettings()}
+        <button className="ss-primary" onClick={() => isApprovalUpload || showBands || fyers?.connected ? void run() : onOpenSettings()}
           disabled={!!busy}>▶ &nbsp; {actionLabel}</button></div>
       </section>
       <section className="ss-card ss-table-card">

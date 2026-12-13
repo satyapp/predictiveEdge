@@ -189,6 +189,40 @@ export function bandReportDate(fileName: string, kind: 'LIST' | 'CHANGES' = 'CHA
   return date.toISOString().slice(0, 10);
 }
 
+/**
+ * Uploads the NSE band file the user chose: the Security List (sec_list) or the Price Band Change report
+ * (eq_band_changes). The header must match that choice. The date in NSE's file name wins over {@link fallbackDate},
+ * because the bands apply to that day and not to the day of upload. Returns a sentence that says what was saved.
+ */
+export async function uploadNseBandFile(accessToken: string, file: File, fallbackDate: string, kind: 'LIST' | 'CHANGES') {
+  const found = bandFileKind((await file.text()).split(/\r?\n/, 1)[0] ?? '');
+  if (found !== kind) throw new Error(kind === 'LIST'
+    ? `${file.name} is not NSE’s Security List. Choose the sec_list CSV, or change the File type to Price Band Change.`
+    : `${file.name} is not NSE’s Price Band Change report. Choose the eq_band_changes CSV, or change the File type to Security List.`);
+  const effectiveDate = bandReportDate(file.name, kind) ?? fallbackDate;
+  if (kind === 'LIST') {
+    const list = await uploadPriceBandList(accessToken, effectiveDate, file);
+    return { effectiveDate: list.effectiveDate, message: `Saved the Security List for ${list.effectiveDate}: `
+      + `${list.bandedStocks.toLocaleString('en-IN')} EQ stocks with a band, ${list.noBandStocks.toLocaleString('en-IN')} with no fixed band.` };
+  }
+  const report = await uploadPriceBandReport(accessToken, effectiveDate, file);
+  const intraday = report.changes.filter((change) => change.intradaySeries).length;
+  return { effectiveDate: report.effectiveDate, message: `Saved ${report.changes.length} price band changes for `
+    + `${report.effectiveDate}, ${intraday} of them EQ stocks.` };
+}
+
+/** One line on what is saved for a date from one NSE band file. */
+export async function describeNseBands(accessToken: string, effectiveDate: string, kind: 'LIST' | 'CHANGES') {
+  if (kind === 'LIST') {
+    const list = await loadPriceBandList(accessToken, effectiveDate);
+    return list ? `Security List for ${effectiveDate}: ${list.bandedStocks.toLocaleString('en-IN')} EQ stocks with a band, `
+      + `${list.noBandStocks.toLocaleString('en-IN')} with no fixed band` : `No Security List saved for ${effectiveDate}.`;
+  }
+  const report = await loadPriceBandReport(accessToken, effectiveDate);
+  return report ? `Price Band Change for ${effectiveDate}: ${report.changes.length} band changes`
+    : `No Price Band Change report saved for ${effectiveDate}.`;
+}
+
 /** Adds a result. It replaces the stock's previous plan and every plan made from another Level 1 run. */
 export const withResult = (results: PreOpenLevelTwoResult[], next: PreOpenLevelTwoResult) => [...results.filter((value) =>
   value.levelOneRunId === next.levelOneRunId && value.run.plan.symbol !== next.run.plan.symbol), next];
