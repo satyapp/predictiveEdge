@@ -35,3 +35,4 @@
 .ss-view-levels dd { margin: 0; font-weight: 700; }
 .ss-view-warning { border-left: 3px solid #b37a20; background: #fff8e7; padding: 3px 12px; }
 .ss-view-button { margin-left: 6px; }
+.ss-view-button:disabled { opacity: .5; cursor: not-allowed; }

@@ -67,6 +67,8 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
   const [approvalErrors, setApprovalErrors] = useState<Record<string, string>>({});
   const [bandStatus, setBandStatus] = useState('');
   const [bandVersion, setBandVersion] = useState(0);
+  /** The date of the band file just uploaded. It is shown in the status but never changes the search Date. */
+  const [bandDate, setBandDate] = useState<string>();
   const [screener,setScreener]=useState('Top Gainers'); const [universe,setUniverse]=useState('NIFTY 500'); const [duration,setDuration]=useState('1 Day');
   const [customSymbols,setCustomSymbols]=useState('');
   const [daily, setDaily] = useState(() => readWorkspace(storageKey));
@@ -121,16 +123,18 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
   const bandKind = input === 'File' ? bandFileKinds[fileType] : undefined;
   const showBands = bandKind !== undefined;
   useEffect(() => {
-    if (!bandKind || !date) return;
+    const statusDate = bandDate ?? date;
+    if (!bandKind || !statusDate) return;
     let current = true;
     setBandStatus(`Checking the saved ${bandKind === 'LIST' ? 'Security List' : 'Price Band Change report'}…`);
-    void describeNseBands(session.accessToken, date, bandKind).then(text => { if (current) setBandStatus(text); })
+    void describeNseBands(session.accessToken, statusDate, bandKind).then(text => { if (current) setBandStatus(text); })
       .catch(failure => { if (current) setBandStatus(failure instanceof Error ? failure.message : 'The NSE price bands could not be checked.'); });
     return () => { current = false; };
-  }, [bandKind, date, session.accessToken, bandVersion]);
+  }, [bandKind, date, bandDate, session.accessToken, bandVersion]);
   const selectedStock = qualifiedStocks.find(stock => stock.symbol === selectedSymbol);
-  const fiaSelection = selectedStock && source?.request.tradingDate === today && horizon === 'INTRADAY'
-    ? { symbol: selectedStock.symbol, category: selectedStock.category, date: today } : undefined;
+  /** Any selected stock of any search date and horizon. The review is saved for the search's date, as Level 1 reads it. */
+  const fiaSelection = selectedStock && source
+    ? { symbol: selectedStock.symbol, category: selectedStock.category, date: source.request.tradingDate } : undefined;
   const fiaSymbol = fiaSelection?.symbol;
   const fiaCategory = fiaSelection?.category;
   const fiaDate = fiaSelection?.date;
@@ -197,7 +201,7 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
       setBusy('bands'); setNotice('');
       try {
         const saved = await uploadNseBandFile(session.accessToken, selectedFile, date, kind);
-        setDate(saved.effectiveDate); setBandVersion(version => version + 1);
+        setBandDate(saved.effectiveDate); setBandVersion(version => version + 1);
         setSelectedFile(undefined); setFileName('');
         if (fileInput.current) fileInput.current.value = '';
         setNotice(saved.message);
@@ -353,7 +357,7 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
     {!showListOnly && <div className="ss-title"><div><span>MARKET DISCOVERY</span><h1>Stock Search &amp; Screener</h1><p>Find, analyze and shortlist high-potential stocks for intraday trading using screeners and AI.</p></div></div>}
     <div className="ss-layout"><main className="ss-main" hidden={showListOnly}>
       <section className="ss-card"><header><span>⌕</span><h2>Search Qualified Stocks</h2></header><div className="ss-controls">
-        <label>Date <b>*</b><input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label>
+        <label>Date <b>*</b><input type="date" value={date} onChange={e=>{setDate(e.target.value);setBandDate(undefined);}}/></label>
         <fieldset><legend>Input Type <b>*</b></legend><div className="ss-segmented">{(['File','Real-Time','Custom'] as const).map(v=><button type="button" className={input===v?'active':''} onClick={()=>setInput(v)} key={v}><i/>{v}</button>)}</div></fieldset>
         {input === 'File' ? <label>File type <b>*</b><select value={fileType} disabled={!!busy} onChange={event => {
           setFileType(event.target.value as FileType); setSelectedFile(undefined); setFileName('');
@@ -392,9 +396,9 @@ function DailyStockSearch({ session, visible, showListOnly, onOpenSettings, onAu
         <footer><label>Analysis horizon <select value={horizon} disabled={!!busy}
           onChange={event => setChosenHorizon(event.target.value as AnalysisHorizon)}>
           {horizonOptions.map(value => <option key={value} value={value}>{horizonLabels[value]}</option>)}</select></label>
-          <button type="button" className="ss-view-button" disabled={!!busy || fiaSaving || !fiaSelection}
+          <button type="button" className="ss-view-button" disabled={!fiaSelection}
             aria-expanded={fiaOpen && !!fiaSelection} onClick={() => setFiaOpen(true)}>Run Level 1 FIA Analysis</button>
-          {fiaSelection && !fiaReady && <small role="status">{!fiaLookup ? 'Checking for a saved FIA review…'
+          {fiaSelection && horizon === 'INTRADAY' && !fiaReady && <small role="status">{!fiaLookup ? 'Checking for a saved FIA review…'
             : fiaLookup.error ? 'Could not verify the FIA review. Open FIA Review to save it.' : 'Save FIA before running Level 1.'}</small>}
           <button className="ss-primary" onClick={() => void analyze()}
             disabled={!!busy || fiaSaving || !selectedSymbol || (horizon === 'INTRADAY' && !fiaReady)}>
