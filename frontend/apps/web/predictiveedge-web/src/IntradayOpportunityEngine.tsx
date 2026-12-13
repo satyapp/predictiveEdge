@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { AuthSession } from './auth';
 import { FyersConnectionStatus, loadFyersConnection } from './fyers';
 import {
-  bandReportDate, loadLatestPreOpenScan, loadPriceBandReport, PreOpenLevelOneRun, PreOpenLevelTwoResult,
-  PriceBandChange, PriceBandReport, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, ScalpDirection,
-  uploadPriceBandReport, withResult,
+  bandFileKind, bandReportDate, loadLatestPreOpenScan, loadPriceBandList, loadPriceBandReport, PreOpenLevelOneRun,
+  PreOpenLevelTwoResult, PriceBandChange, PriceBandListSummary, PriceBandReport, runOneByOne, runPreOpenLevelOne,
+  runPreOpenLevelTwo, ScalpDirection, uploadPriceBandList, uploadPriceBandReport, withResult,
 } from './preOpenScalp';
 import './intraday-opportunity-engine.css';
 
@@ -42,6 +42,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   const [notice, setNotice] = useState('');
   const [bandDate, setBandDate] = useState(todayIst);
   const [bandReport, setBandReport] = useState<PriceBandReport | null>();
+  const [bandList, setBandList] = useState<PriceBandListSummary | null>();
   const [bandBusy, setBandBusy] = useState(false);
   const bandFile = useRef<HTMLInputElement>(null);
   const open = useRef(true);
@@ -76,20 +77,29 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
 
   useEffect(() => {
     let current = true;
-    setBandReport(undefined);
+    setBandReport(undefined); setBandList(undefined);
     void loadPriceBandReport(session.accessToken, bandDate).then((report) => { if (current) setBandReport(report); })
       .catch((failure) => { if (current) { setBandReport(null); setNotice(message(failure, 'The NSE price band report could not be loaded.')); } });
+    void loadPriceBandList(session.accessToken, bandDate).then((list) => { if (current) setBandList(list); })
+      .catch((failure) => { if (current) { setBandList(null); setNotice(message(failure, 'The NSE price band list could not be loaded.')); } });
     return () => { current = false; };
   }, [session.accessToken, bandDate]);
 
   /** The date in NSE's file name wins, because the bands apply to that day and not to the day of upload. */
   async function uploadBands(file: File | undefined) {
     if (!file) return;
-    const effectiveDate = bandReportDate(file.name) ?? bandDate;
     setBandBusy(true); setNotice('');
     try {
-      const report = await uploadPriceBandReport(session.accessToken, effectiveDate, file);
-      setBandDate(report.effectiveDate); setBandReport(report);
+      const kind = bandFileKind((await file.text()).split(/\r?\n/, 1)[0] ?? '');
+      if (!kind) throw new Error('Upload NSE’s eq_band_changes or sec_list CSV.');
+      const effectiveDate = bandReportDate(file.name, kind) ?? bandDate;
+      if (kind === 'LIST') {
+        const list = await uploadPriceBandList(session.accessToken, effectiveDate, file);
+        if (list.effectiveDate !== bandDate) setBandDate(list.effectiveDate); else setBandList(list);
+      } else {
+        const report = await uploadPriceBandReport(session.accessToken, effectiveDate, file);
+        if (report.effectiveDate !== bandDate) setBandDate(report.effectiveDate); else setBandReport(report);
+      }
     } catch (failure) { setNotice(message(failure, 'The NSE price band report could not be uploaded.')); }
     finally { setBandBusy(false); if (bandFile.current) bandFile.current.value = ''; }
   }
@@ -156,13 +166,16 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
           running === 'LEVEL_ONE' ? 'Running Level 1…' : fyers?.connected ? '⌕ Get the Pre-open Qualified Stocks' : 'Connect FYERS in Settings to get stocks'}</button>
       </div>
       <div className="band-upload">
-        <div><b>NSE price band changes</b><p>Upload NSE’s eq_band_changes CSV before the open. Widened EQ stocks are added to the scan, and plans are kept inside each changed stock’s circuit limits. A band change is never a buy or sell signal.</p></div>
+        <div><b>NSE price bands</b><p>Upload NSE’s complete band list (sec_list CSV) and its band change report (eq_band_changes CSV) before the open, one file at a time. The list is saved for the next weekday after its file date, because it already holds that day’s bands; without a date in the file name, the effective date above is used. The list gives every stock’s circuit limits. The change report adds EQ stocks whose band was widened. A band is never a buy or sell signal.</p></div>
         <label>Effective date<input type="date" value={bandDate} onChange={(event) => setBandDate(event.target.value)} /></label>
         <button type="button" className="band-upload-button" disabled={bandBusy} onClick={() => bandFile.current?.click()}>{bandBusy ? 'Uploading…' : 'Upload band CSV'}</button>
         <input hidden ref={bandFile} type="file" accept=".csv" onChange={(event) => void uploadBands(event.target.files?.[0])} />
       </div>
+      <p className="band-status" role="status">{bandList === undefined ? 'Checking the NSE price band list…'
+        : bandList === null ? `No complete band list for ${bandDate}.${bandDate === todayIst() ? ' Circuit limits will be known only for stocks whose band changed.' : ''}`
+          : `Complete band list for ${bandList.effectiveDate}: ${bandList.bandedStocks.toLocaleString('en-IN')} EQ stocks with a band${bandList.noBandStocks > 0 ? `, ${bandList.noBandStocks.toLocaleString('en-IN')} with no fixed band` : ''}.`}</p>
       <p className="band-status" role="status">{bandReport === undefined ? 'Checking the NSE price band report…'
-        : bandReport === null ? `No price band report for ${bandDate}.${bandDate === todayIst() ? ' Today’s scan will not use bands or circuit limits.' : ''}`
+        : bandReport === null ? `No band change report for ${bandDate}.${bandDate === todayIst() ? ' Stocks outside the Nifty 500 with a widened band will not be added.' : ''}`
           : `${bandReport.changes.length} band changes for ${bandReport.effectiveDate}: ${intradayBands.length} EQ stocks shown below${otherSeries > 0 ? `, ${otherSeries} BE, ST or SM stocks left out because they are not intraday series` : ''}.`}</p>
       {intradayBands.length > 0 && <div className="engine-table band-table"><table>
         <thead><tr><th>Stock</th><th>Band</th><th>Change</th><th>Screening priority</th></tr></thead>
@@ -189,7 +202,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
             <td>{rupees(mover.previousClose)}</td><td>{rupees(mover.preOpenPrice)}</td>
             <td className={mover.percentChange > 0 ? 'positive' : 'negative'}>{mover.percentChange > 0 ? '+' : ''}{mover.percentChange.toFixed(2)}%</td>
             <td>{mover.auctionVolume?.toLocaleString('en-IN') ?? '—'}</td>
-            <td>{mover.priceBand ? <Band value={mover.priceBand} /> : '—'}</td>
+            <td>{mover.priceBand ? <Band value={mover.priceBand} /> : mover.bandPercent ? `${mover.bandPercent}%` : '—'}</td>
             <td><Direction value={bias} /></td><td><b>{score}</b></td><td className="analysis">{analysis}</td>
           </tr>)}</tbody>
         </table></div>}

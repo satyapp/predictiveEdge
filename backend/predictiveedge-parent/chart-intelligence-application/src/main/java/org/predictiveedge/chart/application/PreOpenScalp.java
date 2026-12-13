@@ -27,10 +27,14 @@ public final class PreOpenScalp {
         REVIEW_ONLY
     }
 
-    /** @param priceBand today's NSE price band revision; null when the band did not change or no report was uploaded */
+    /**
+     * @param priceBand today's NSE price band revision; null when the band did not change or no report was uploaded
+     * @param bandPercent today's price band from NSE's complete list, or from the revision when no list was uploaded;
+     *                    null when the stock has no fixed band or its band is unknown
+     */
     public record Mover(String symbol, Side side, BigDecimal previousClose, BigDecimal preOpenPrice,
             BigDecimal percentChange, Long auctionVolume, BigDecimal bid, BigDecimal ask,
-            NsePriceBandChanges.BandChange priceBand) { }
+            NsePriceBandChanges.BandChange priceBand, BigDecimal bandPercent) { }
 
     /** The prices a stock cannot trade beyond today: its previous close plus or minus its price band. */
     public record CircuitLimits(BigDecimal bandPercent, BigDecimal lower, BigDecimal upper) { }
@@ -71,7 +75,7 @@ public final class PreOpenScalp {
     /**
      * Data for one Level 2 request. It holds only sessions before the trading date. {@code earlierSessions} excludes
      * the previous session, and its newest session is first. {@code circuitLimits} is null when today's band is not
-     * known, which is the case for every stock whose band did not change.
+     * known or the stock has no fixed band.
      */
     public record StockContext(SelectedStock stock, SessionSummary previousSession, BigDecimal previousVwap,
             BigDecimal previousWindowHigh, BigDecimal previousWindowLow,

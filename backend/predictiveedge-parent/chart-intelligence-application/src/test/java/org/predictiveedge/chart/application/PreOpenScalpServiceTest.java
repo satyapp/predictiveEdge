@@ -41,6 +41,7 @@ class PreOpenScalpServiceTest {
     private List<PreOpenQuote> quotes = quotes(30, 30);
     private FyersIntradayApprovals.DailyList approved;
     private NsePriceBandChanges.DailyChanges bandReport;
+    private NsePriceBandList.DailyList completeList;
     private int previousClose = 100;
     private final List<HistoricalDataRequest> historyRequests = new ArrayList<>();
     private final List<StockContext> levelTwoStocks = new ArrayList<>();
@@ -61,7 +62,7 @@ class PreOpenScalpServiceTest {
                 .containsExactlyElementsOf(IntStream.rangeClosed(1, 20).boxed().toList());
         assertThat(run.stocks()).extracting(PreOpenScalp.SelectedStock::score)
                 .isSortedAccordingTo(java.util.Comparator.reverseOrder());
-        assertThat(run.warnings()).singleElement().asString().contains("No NSE price band report");
+        assertThat(run.warnings()).singleElement().asString().contains("No NSE price band list or band change report");
     }
 
     @Test
@@ -82,6 +83,32 @@ class PreOpenScalpServiceTest {
                         .isEqualTo(NsePriceBandChanges.Priority.MEDIUM));
         assertThat(run.warnings()).anyMatch(warning -> warning.contains("outside the Nifty 500")
                 && warning.contains("SMALL"));
+    }
+
+    @Test
+    void givesEveryStockItsCircuitFromTheCompleteBandList() {
+        completeList = new NsePriceBandList.DailyList(TODAY, java.util.Map.of("G1", new BigDecimal("2")), Set.of("G2"),
+                Instant.EPOCH);
+        draft = plan(Direction.LONG, "101", "100", "103");
+        var service = service("09:12");
+        LevelOneRun run = service.runLevelOne(USER);
+        assertThat(run.warnings()).anyMatch(warning -> warning.contains("No NSE price band change report"));
+
+        ScalpPlan banded = service.runLevelTwo(USER, "account", run, "G1").plan();
+        assertThat(banded.circuitLimits().upper()).isEqualByComparingTo("102");
+        assertThat(banded.circuitRisk()).isNotNull();
+        assertThat(levelTwoStocks.getLast().circuitLimits().bandPercent()).isEqualByComparingTo("2");
+        // NSE lists G2 without a fixed band, so its circuit is not known.
+        assertThat(service.runLevelTwo(USER, "account", run, "G2").plan().circuitLimits()).isNull();
+    }
+
+    @Test
+    void prefersTheCompleteListOverTheChangeReport() {
+        completeList = new NsePriceBandList.DailyList(TODAY, java.util.Map.of("G1", new BigDecimal("2")), Set.of(),
+                Instant.EPOCH);
+        bandReport = bands(band("G1", "EQ", "5", "10"));
+        ScalpPlan plan = planFirstGainer();
+        assertThat(plan.circuitLimits().bandPercent()).isEqualByComparingTo("2");
     }
 
     @Test
@@ -247,10 +274,16 @@ class PreOpenScalpServiceTest {
                 return Optional.ofNullable(bandReport).filter(report -> report.effectiveDate().equals(date));
             }
         }, clock);
+        var bandList = new NsePriceBandList(new NsePriceBandList.Store() {
+            @Override public void save(UUID user, NsePriceBandList.DailyList list) { }
+            @Override public Optional<NsePriceBandList.DailyList> find(UUID user, LocalDate date) {
+                return Optional.ofNullable(completeList).filter(list -> list.effectiveDate().equals(date));
+            }
+        }, clock);
         return new PreOpenScalpService(() -> universe, () -> (user, symbols, date, open) -> {
             sessionOpen = open;
             return quotes.stream().filter(quote -> symbols.contains(quote.symbol())).toList();
-        }, approvals, bands, levelOne(), levelTwo(), (context, instruments) -> instruments.stream()
+        }, approvals, bands, bandList, levelOne(), levelTwo(), (context, instruments) -> instruments.stream()
                 .map(instrument -> new LiveMarketDataInstrument(instrument, "NSE:" + instrument.symbol() + "-EQ",
                         MarketDataInstrumentKind.EQUITY)).toList(), (context, request) -> {
             historyRequests.add(request);

@@ -54,8 +54,9 @@ import org.predictiveedge.chart.application.PreOpenScalp.StockContext;
  * Finds Nifty 500 pre-open movers and runs both AI levels. Level 1 selects and ranks the movers. Level 2 plans a
  * 9:15 to 9:45 AM scalp for a stock the user picks, from earlier sessions only.
  *
- * <p>When the user uploaded today's NSE price band report, EQ stocks whose band was widened are scanned too, every
- * mover carries its band revision as evidence, and a plan that runs into a circuit is flagged as a strong risk.
+ * <p>When the user uploaded today's NSE price band change report, EQ stocks whose band was widened are scanned too and
+ * every mover carries its band revision as evidence. NSE's complete price band list gives every stock's band. With
+ * either, a plan that runs into a circuit is flagged as a strong risk.
  */
 public final class PreOpenScalpService {
     static final int SELECTED_STOCKS = 20;
@@ -80,6 +81,7 @@ public final class PreOpenScalpService {
     private final Supplier<PreOpenQuoteSource> quotes;
     private final FyersIntradayApprovals approvals;
     private final NsePriceBandChanges bands;
+    private final NsePriceBandList bandList;
     private final PreOpenLevelOnePort levelOne;
     private final PreOpenLevelTwoPort levelTwo;
     private final LiveMarketDataInstrumentResolver instruments;
@@ -88,13 +90,15 @@ public final class PreOpenScalpService {
 
     /** @param quotes supplies null when no pre-open price source is configured */
     public PreOpenScalpService(Nifty500Universe universe, Supplier<PreOpenQuoteSource> quotes,
-            FyersIntradayApprovals approvals, NsePriceBandChanges bands, PreOpenLevelOnePort levelOne,
+            FyersIntradayApprovals approvals, NsePriceBandChanges bands, NsePriceBandList bandList,
+            PreOpenLevelOnePort levelOne,
             PreOpenLevelTwoPort levelTwo, LiveMarketDataInstrumentResolver instruments,
             HistoricalMarketDataProvider history, Clock clock) {
         this.universe = Objects.requireNonNull(universe);
         this.quotes = Objects.requireNonNull(quotes);
         this.approvals = Objects.requireNonNull(approvals);
         this.bands = Objects.requireNonNull(bands);
+        this.bandList = Objects.requireNonNull(bandList);
         this.levelOne = Objects.requireNonNull(levelOne);
         this.levelTwo = Objects.requireNonNull(levelTwo);
         this.instruments = Objects.requireNonNull(instruments);
@@ -134,10 +138,17 @@ public final class PreOpenScalpService {
             warnings.add("Only the " + symbols.size() + " stocks in your FYERS-approved intraday list of "
                     + approved.tradingDate() + " were scanned.");
         }
-        if (bandReport == null)
-            warnings.add("No NSE price band report was uploaded for " + tradingDate
-                    + ", so band changes and circuit limits were not used.");
-        else {
+        NsePriceBandList.DailyList completeList = bandList.find(userId, tradingDate).orElse(null);
+        if (bandReport == null && completeList == null)
+            warnings.add("No NSE price band list or band change report was uploaded for " + tradingDate
+                    + ", so circuit limits were not used.");
+        else if (completeList == null)
+            warnings.add("No NSE complete price band list was uploaded for " + tradingDate
+                    + ", so circuit limits are known only for stocks whose band changed.");
+        else if (bandReport == null)
+            warnings.add("No NSE price band change report was uploaded for " + tradingDate
+                    + ", so stocks outside the Nifty 500 with a widened band were not added.");
+        if (bandReport != null) {
             var added = widened.stream().filter(symbols::contains).toList();
             if (!added.isEmpty())
                 warnings.add("Also scanned " + added.size() + " EQ stocks outside the Nifty 500 whose price band was "
@@ -151,8 +162,12 @@ public final class PreOpenScalpService {
             throw new IllegalStateException("FYERS has today's pre-open price for only " + priced.size() + " of "
                     + symbols.size() + " stocks. Try again after 9:08 AM IST on a trading day.");
 
-        List<Mover> gainers = movers(priced, Side.GAINER, bandChanges);
-        List<Mover> losers = movers(priced, Side.LOSER, bandChanges);
+        // The complete list is the day's full record of bands, so it wins over the change report.
+        java.util.function.Function<String, BigDecimal> bandOf = completeList != null
+                ? symbol -> completeList.band(symbol).orElse(null)
+                : symbol -> bandChanges.containsKey(symbol) ? bandChanges.get(symbol).toPercent() : null;
+        List<Mover> gainers = movers(priced, Side.GAINER, bandChanges, bandOf);
+        List<Mover> losers = movers(priced, Side.LOSER, bandChanges, bandOf);
         if (gainers.isEmpty() && losers.isEmpty())
             throw new IllegalStateException("No Nifty 500 stock has moved in the pre-open session yet.");
         int half = SELECTED_STOCKS / 2;
@@ -194,11 +209,12 @@ public final class PreOpenScalpService {
     }
 
     /** The largest movers on one side, largest first. */
-    private static List<Mover> movers(List<PreOpenQuote> quotes, Side side, Map<String, BandChange> bands) {
+    private static List<Mover> movers(List<PreOpenQuote> quotes, Side side, Map<String, BandChange> bands,
+            java.util.function.Function<String, BigDecimal> bandOf) {
         int sign = side == Side.GAINER ? 1 : -1;
         return quotes.stream().map(quote -> new Mover(quote.symbol(), side, quote.previousClose(),
                         quote.preOpenPrice(), percentChange(quote), quote.auctionVolume(), quote.bid(), quote.ask(),
-                        bands.get(quote.symbol())))
+                        bands.get(quote.symbol()), bandOf.apply(quote.symbol())))
                 .filter(mover -> mover.percentChange().signum() == sign)
                 .sorted(Comparator.comparing((Mover mover) -> mover.percentChange().abs()).reversed()
                         .thenComparing(Mover::symbol))
@@ -228,10 +244,11 @@ public final class PreOpenScalpService {
         return List.copyOf(selected);
     }
 
-    /** Known only for a stock whose band changed today, because the report lists only revised bands. */
+    /** Unknown for a stock without a fixed band. Runs saved before the complete list existed carry only the revision. */
     static CircuitLimits circuitLimits(Mover mover) {
-        if (mover.priceBand() == null) return null;
-        BigDecimal band = mover.priceBand().toPercent();
+        BigDecimal band = mover.bandPercent() != null ? mover.bandPercent()
+                : mover.priceBand() != null ? mover.priceBand().toPercent() : null;
+        if (band == null) return null;
         BigDecimal move = mover.previousClose().multiply(band).divide(BigDecimal.valueOf(100), 4, RoundingMode.HALF_UP);
         // Rounded inwards, so a price that passes the check is never past the exchange's limit.
         return new CircuitLimits(band, mover.previousClose().subtract(move).setScale(2, RoundingMode.CEILING),

@@ -22,6 +22,9 @@ export type PriceBandChange = {
 
 export type PriceBandReport = { effectiveDate: string; changes: PriceBandChange[]; uploadedAt: string };
 
+/** What is saved from NSE's complete price band list (EQ series) for one date. */
+export type PriceBandListSummary = { effectiveDate: string; bandedStocks: number; noBandStocks: number; uploadedAt: string };
+
 export type CircuitLimits = { bandPercent: number; lower: number; upper: number };
 
 /** A trade that runs into the circuit in its own direction, with too little room for profit. */
@@ -38,6 +41,8 @@ export type PreOpenStock = {
     auctionVolume: number | null;
     /** Missing in runs saved by older versions, and null when the band did not change. */
     priceBand?: PriceBandChange | null;
+    /** Today's band in percent. Missing in older runs, and null when the stock has no fixed band or it is unknown. */
+    bandPercent?: number | null;
   };
   bias: ScalpDirection;
   score: number;
@@ -140,10 +145,48 @@ export async function uploadPriceBandReport(accessToken: string, effectiveDate: 
   return response.json() as Promise<PriceBandReport>;
 }
 
-/** NSE names the report eq_band_changes_DDMMYYYY.csv after the date its bands take effect. */
-export function bandReportDate(fileName: string) {
+const BAND_LIST_ENDPOINT = '/api/chart-intelligence/v1/nse-price-band-lists';
+
+/** The complete price band list saved for a date, or null. */
+export async function loadPriceBandList(accessToken: string, effectiveDate: string) {
+  const response = await authenticatedFetch(`${BAND_LIST_ENDPOINT}?${new URLSearchParams({ effectiveDate })}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (response.status === 204) return null;
+  if (!response.ok) throw await failure(response);
+  return response.json() as Promise<PriceBandListSummary>;
+}
+
+export async function uploadPriceBandList(accessToken: string, effectiveDate: string, file: File) {
+  const body = new FormData();
+  body.set('effectiveDate', effectiveDate);
+  body.set('file', file);
+  const response = await authenticatedFetch(BAND_LIST_ENDPOINT,
+    { method: 'POST', headers: { Authorization: `Bearer ${accessToken}` }, body });
+  if (!response.ok) throw await failure(response);
+  return response.json() as Promise<PriceBandListSummary>;
+}
+
+/**
+ * Tells NSE's two band files apart by their header: the complete list (sec_list) has a Band column, the change report
+ * (eq_band_changes) has From and To columns.
+ */
+export function bandFileKind(headerLine: string): 'LIST' | 'CHANGES' | null {
+  const columns = headerLine.replace(/^\uFEFF/, '').split(',').map((value) => value.trim().replace(/"/g, '').toUpperCase());
+  if (columns.includes('BAND')) return 'LIST';
+  return columns.includes('FROM') && columns.includes('TO') ? 'CHANGES' : null;
+}
+
+/**
+ * The date a band file applies to, from its name. NSE names eq_band_changes_DDMMYYYY.csv after that date, but
+ * sec_list_DDMMYYYY.csv after the day it was published: it already holds the next trading day's bands. The next
+ * weekday is used for the list, so a market holiday needs the date corrected and the file uploaded again.
+ */
+export function bandReportDate(fileName: string, kind: 'LIST' | 'CHANGES' = 'CHANGES') {
   const match = /(\d{2})(\d{2})(\d{4})\.csv$/i.exec(fileName);
-  return match ? `${match[3]}-${match[2]}-${match[1]}` : null;
+  if (!match) return null;
+  const date = new Date(Date.UTC(Number(match[3]), Number(match[2]) - 1, Number(match[1])));
+  if (kind === 'LIST') do date.setUTCDate(date.getUTCDate() + 1); while (date.getUTCDay() === 0 || date.getUTCDay() === 6);
+  return date.toISOString().slice(0, 10);
 }
 
 /** Adds a result. It replaces the stock's previous plan and every plan made from another Level 1 run. */

@@ -40,7 +40,7 @@ class PreOpenScalpAgentsTest {
         JsonNode losers = transport.schema.path("properties").path("losers");
         assertThat(losers.path("minItems").asInt()).isEqualTo(1);
         assertThat(losers.at("/items/properties/symbol/enum")).containsExactly(json.getNodeFactory().textNode("DOWN"));
-        assertThat(transport.prompt).contains("UP,100,105,5.00,210.0,none").contains("DOWN,100,105,5.00,na,5->20");
+        assertThat(transport.prompt).contains("UP,100,105,5.00,210.0,none,na\n").contains("DOWN,100,105,5.00,na,5->20,20\n");
     }
 
     @Test
@@ -64,6 +64,7 @@ class PreOpenScalpAgentsTest {
         assertThat(stock.at("/earlier_sessions/0/date").asText()).isEqualTo("2026-12-08");
         assertThat(stock.at("/pre_open/price_band/to_percent").asInt()).isEqualTo(10);
         assertThat(stock.at("/pre_open/circuit_limits/upper").decimalValue()).isEqualByComparingTo("110");
+        assertThat(stock.at("/pre_open/circuit_limits/band_percent").asInt()).isEqualTo(10);
     }
 
     @Test
@@ -79,7 +80,7 @@ class PreOpenScalpAgentsTest {
 
     private static Mover mover(String symbol, Side side, Long volume, BandChange band) {
         return new Mover(symbol, side, new BigDecimal("100"), new BigDecimal("105"), new BigDecimal("5.00"), volume,
-                null, null, band);
+                null, null, band, band == null ? null : band.toPercent());
     }
 
     private static StockContext context() {

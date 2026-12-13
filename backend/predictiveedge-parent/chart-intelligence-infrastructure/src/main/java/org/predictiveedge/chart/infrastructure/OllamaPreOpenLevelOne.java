@@ -34,8 +34,10 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
             - priceBand is today's NSE price band revision as old->new percent, or "none" when it did not change.
               It is never a direction. A widened band lets the stock move further and slightly favours it over an
               otherwise equal stock. A narrowed band raises the risk of being stuck at a circuit and counts against
-              it, more so when the gap is already close to the new band. Weigh it lightly, after the move and the
-              tradedValueLakh.
+              it. Weigh it lightly, after the move and the tradedValueLakh.
+            - band is today's price band in percent, or "na" when the stock has no fixed band or it is unknown. When
+              the size of percentChange is close to band, the stock is near its circuit and has little room left to
+              move that way, which counts against a trade in that direction.
 
             bias is the direction you expect in the window: LONG, SHORT or NO_TRADE. A gainer can be SHORT and a loser
             can be LONG when the gap looks stretched.
@@ -95,10 +97,11 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
         item.putArray("required").add("symbol").add("analysis").add("bias").add("score");
 
         prompt.append('\n').append(name.toUpperCase(java.util.Locale.ROOT))
-                .append("\nsymbol,previousClose,preOpenPrice,percentChange,tradedValueLakh,priceBand\n");
+                .append("\nsymbol,previousClose,preOpenPrice,percentChange,tradedValueLakh,priceBand,band\n");
         movers.forEach(mover -> prompt.append(String.join(",", mover.symbol(), mover.previousClose().toPlainString(),
                 mover.preOpenPrice().toPlainString(), mover.percentChange().toPlainString(), tradedValue(mover),
-                priceBand(mover))).append('\n'));
+                priceBand(mover), mover.bandPercent() == null ? "na" : mover.bandPercent().toPlainString()))
+                .append('\n'));
     }
 
     private static String priceBand(Mover mover) {

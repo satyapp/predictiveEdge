@@ -18,6 +18,7 @@ import org.predictiveedge.chart.application.LiveMarketScreenAnalysisService;
 import org.predictiveedge.chart.application.LiveMarketScreenSource;
 import org.predictiveedge.chart.application.FyersIntradayApprovals;
 import org.predictiveedge.chart.application.NsePriceBandChanges;
+import org.predictiveedge.chart.application.NsePriceBandList;
 import org.predictiveedge.chart.application.MarketScreenCsvParser;
 import org.predictiveedge.chart.application.MarketScreenCsvParserRegistry;
 import org.predictiveedge.chart.application.PreOpenCsvAnalysisService;
@@ -187,6 +188,11 @@ public class ChartIntelligenceInfrastructureConfiguration {
     }
 
     @Bean
+    NsePriceBandList nsePriceBandList(JdbcTemplate jdbc, ObjectMapper json) {
+        return new NsePriceBandList(new JdbcNsePriceBandListStore(jdbc, json), Clock.systemUTC());
+    }
+
+    @Bean
     @ConditionalOnBean(LiveMarketScreenSource.class)
     LiveMarketScreenAnalysisService liveMarketScreenAnalysisService(
             LiveMarketScreenSource source, MarketScreenHistoricalAnalysisService downstream, FyersIntradayApprovals approvals) {
@@ -271,10 +277,10 @@ public class ChartIntelligenceInfrastructureConfiguration {
 
     @Bean
     PreOpenScalpService preOpenScalpService(Nifty500Universe universe, ObjectProvider<PreOpenQuoteSource> quotes,
-            FyersIntradayApprovals approvals, NsePriceBandChanges bands, PreOpenLevelOnePort levelOne,
-            PreOpenLevelTwoPort levelTwo, LiveMarketDataInstrumentResolver instruments,
+            FyersIntradayApprovals approvals, NsePriceBandChanges bands, NsePriceBandList bandList,
+            PreOpenLevelOnePort levelOne, PreOpenLevelTwoPort levelTwo, LiveMarketDataInstrumentResolver instruments,
             HistoricalMarketDataProvider history) {
-        return new PreOpenScalpService(universe, quotes::getIfAvailable, approvals, bands, levelOne, levelTwo,
+        return new PreOpenScalpService(universe, quotes::getIfAvailable, approvals, bands, bandList, levelOne, levelTwo,
                 instruments, history, Clock.systemUTC());
     }
 
