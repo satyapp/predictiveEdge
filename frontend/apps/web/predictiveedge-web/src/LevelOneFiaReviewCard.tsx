@@ -14,14 +14,20 @@ export type LegacyLevelOneFiaReview = LevelOneFiaMetadata & {
 
 const timeframeCutoff = (date: string) => Date.parse(date + 'T11:30:00+05:30');
 
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const displayDate = (date: string) => {
+  const [year, month, day] = date.split('-').map(Number);
+  return `${day} ${months[month - 1]} ${year}`;
+};
+
 /**
  * The intraday FIA prompt. FIA reads one chart timeframe reliably, and copying its answer drops minus and dash
  * symbols, so the prompt asks for one timeframe and for negative values in words.
  */
-export function levelOneFiaPrompt({ date }: Selection, requestedAt = new Date()) {
+export function levelOneFiaPrompt({ symbol, date }: Selection, requestedAt = new Date()) {
   const candleMinutes = requestedAt.getTime() <= timeframeCutoff(date) ? 3 : 5;
   return [
-    `Intraday Analysis: Analyze the stock chart that is open, on the ${candleMinutes}-minute timeframe, for today's trading session (India time).`,
+    `Intraday Analysis: Analyze the NSE:${symbol}-EQ chart on the ${candleMinutes}-minute timeframe for ${displayDate(date)} (India time).`,
     'Trend: price, EMA 50 (close), EMA 200 (close) and session VWAP (hlc3). Give each value and how far price is above or below it in percent. State whether EMA 50 is above or below EMA 200, the gap between them, and whether that gap is widening or narrowing over the last 10 candles. Say where price last crossed VWAP and at what time.',
     'Momentum: RSI 70 and its SMA 70 signal line. Give both values, whether RSI is above or below its signal line, the time of the latest RSI cross of the signal line, and whether RSI is rising or falling over the last 5 candles. Note if RSI is near 70 or 30.',
     'Participation: Net Volume of the last completed candle, the sum of Net Volume over the last 10 candles against the 10 before, and the time and size of the largest Net Volume spike today with whether it was buying or selling.',

@@ -6,8 +6,7 @@ it('asks FIA for exactly one candle interval based on the IST cutoff', () => {
 
   for (const time of ['05:59:59.999Z', '06:00:00.000Z']) {
     const prompt = levelOneFiaPrompt(selection, new Date('2026-12-10T' + time));
-    expect(prompt).toContain('Analyze the stock chart that is open, on the 3-minute timeframe, for today\'s trading session');
-    expect(prompt).not.toMatch(/SBIN|10 Dec 2026/);
+    expect(prompt).toContain('NSE:SBIN-EQ chart on the 3-minute timeframe for 10 Dec 2026');
     expect(prompt).not.toContain('5-minute');
   }
   const afternoon = levelOneFiaPrompt(selection, new Date('2026-12-10T06:00:00.001Z'));
