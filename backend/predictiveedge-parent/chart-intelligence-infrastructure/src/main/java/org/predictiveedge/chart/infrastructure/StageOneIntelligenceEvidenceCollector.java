@@ -62,7 +62,7 @@ final class StageOneIntelligenceEvidenceCollector {
      * stored evidence stays empty. Re-enable them here when they are needed again.
      */
     static final Set<EvidenceDomain> NOT_FETCHED_FOR_INTRADAY = Set.of(
-            EvidenceDomain.MACRO_AND_ECONOMIC, EvidenceDomain.CORPORATE_ACTIONS,
+            EvidenceDomain.MACRO_AND_ECONOMIC, EvidenceDomain.CORPORATE_ACTIONS, EvidenceDomain.FUNDAMENTAL_ANALYSIS,
             EvidenceDomain.CHART_PATTERNS, EvidenceDomain.INSTITUTIONAL_FLOWS);
     private static final List<EvidenceDomain> FETCHED_DOMAINS = Arrays.stream(EvidenceDomain.values())
             .filter(domain -> !NOT_FETCHED_FOR_INTRADAY.contains(domain)).toList();

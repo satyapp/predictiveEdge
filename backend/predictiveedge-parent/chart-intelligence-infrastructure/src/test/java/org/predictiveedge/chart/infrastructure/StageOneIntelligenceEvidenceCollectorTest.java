@@ -63,8 +63,10 @@ class StageOneIntelligenceEvidenceCollectorTest {
                 .isEqualTo(EvidenceDomain.values().length);
         assertThat(result.at("/stocks/0/evidence_by_domain/TECHNICAL_ANALYSIS/0/source").asText())
                 .isEqualTo("TRENDLYNE");
-        assertThat(result.at("/stocks/0/evidence_by_domain/FUNDAMENTAL_ANALYSIS/0/payload/kind").asText())
-                .isEqualTo("FUNDAMENTAL_ANALYSIS");
+        assertThat(result.at("/stocks/0/evidence_by_domain/NEWS_AND_SENTIMENT/0/payload/kind").asText())
+                .isEqualTo("NEWS_AND_SENTIMENT");
+        // Fundamentals do not change an intraday decision, so no source is called for them.
+        assertThat(result.at("/stocks/0/evidence_by_domain/FUNDAMENTAL_ANALYSIS")).isEmpty();
         assertThat(connector.calls).hasSize(fetchedDomainCount());
     }
 

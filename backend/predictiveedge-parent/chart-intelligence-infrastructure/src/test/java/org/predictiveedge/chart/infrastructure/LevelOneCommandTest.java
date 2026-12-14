@@ -498,7 +498,22 @@ class LevelOneCommandTest {
     }
 
     @Test
-    void analysesWithMissingTechnicalEvidenceAndBlocksAnUnsupportedBuy() throws Exception {
+    void analysesWithMissingDailyHistoryAndBlocksAnUnsupportedBuy() throws Exception {
+        var input = evidence();
+        ((ObjectNode) input.path("stocks").path(0).path("evidence_by_domain")).remove("HISTORICAL_AND_PREDICTIVE");
+        var transport = new FixtureTransport();
+        var result = command.analyze(screen(), input, Map.of("DEMO", "LONG_WATCH"), false,
+                transport, "test-model", 4096, 65536);
+
+        assertThat(result.invoked()).isTrue();
+        var stock = result.analysis().path("stockAnalyses").path(0);
+        assertThat(stock.path("recommendation").path("action").asText()).isEqualTo("INSUFFICIENT_DATA");
+        assertThat(stock.path("recommendation").path("summary").asText()).isEqualTo("Daily history is required for a trade idea.");
+        assertThat(stock.path("recommendation").path("target1").isNull()).isTrue();
+    }
+
+    @Test
+    void missingTechnicalEvidenceDoesNotBlockATradeIdea() throws Exception {
         var input = evidence();
         ((ObjectNode) input.path("stocks").path(0).path("evidence_by_domain")).remove("TECHNICAL_ANALYSIS");
         var transport = new FixtureTransport();
@@ -507,8 +522,8 @@ class LevelOneCommandTest {
 
         assertThat(result.invoked()).isTrue();
         var stock = result.analysis().path("stockAnalyses").path(0);
-        assertThat(stock.path("recommendation").path("action").asText()).isEqualTo("INSUFFICIENT_DATA");
-        assertThat(stock.path("recommendation").path("target1").isNull()).isTrue();
+        assertThat(transport.request.path("stockCandidates").path(0).path("evidence").has("technicalAnalysis")).isFalse();
+        assertThat(stock.path("recommendation").path("summary").asText()).doesNotContain("Daily history");
     }
 
     @Test

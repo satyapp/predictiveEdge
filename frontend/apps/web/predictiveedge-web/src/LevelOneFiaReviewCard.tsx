@@ -2,9 +2,6 @@ import { FormEvent, useEffect, useRef, useState } from 'react';
 import { authenticatedFetch } from './auth';
 
 type Selection = { symbol: string; category: string; date: string };
-const sections = ['Scorecard', 'Snapshot', 'Technicals', 'Financials', 'Valuation', 'Strengths & Weaknesses',
-  'News & Catalysts', 'Key Divergence', 'Bottom Line'];
-
 type LevelOneFiaMetadata = {
   reviewType: 'STOCK_RESEARCH';
   symbol: string;
@@ -17,15 +14,27 @@ export type LegacyLevelOneFiaReview = LevelOneFiaMetadata & {
 
 const timeframeCutoff = (date: string) => Date.parse(date + 'T11:30:00+05:30');
 
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const displayDate = (date: string) => {
+  const [year, month, day] = date.split('-').map(Number);
+  return `${day} ${months[month - 1]} ${year}`;
+};
+
+/**
+ * The intraday FIA prompt. FIA reads one chart timeframe reliably, and copying its answer drops minus and dash
+ * symbols, so the prompt asks for one timeframe and for negative values in words.
+ */
 export function levelOneFiaPrompt({ symbol, date }: Selection, requestedAt = new Date()) {
   const candleMinutes = requestedAt.getTime() <= timeframeCutoff(date) ? 3 : 5;
   return [
-    `Provide stock research for NSE:${symbol}-EQ for ${date} (India time).`,
-    'Use only available data for this stock. Give the as-of date and timeframe for every figure and India time for intraday timestamps when available. Do not guess a figure or its timeframe.',
-    'Snapshot: Last traded price and timestamp, plus 1-day and 1-week price change, period high and period low.',
-    'Technicals: Use the ' + candleMinutes + '-minute timeframe. If it is unavailable, state that explicitly. Give the bullish and bearish counts separately for oscillators and moving averages, and RSI, MACD, EMA and SMA with the displayed periods. Give Classic pivot P and R1–R5 / S1–S5, stating the pivot period when known. Mark incomplete readings.',
-    'For the other sections, summarize available facts, including reporting periods and dated catalysts. State any missing or uncertain information. Keep each section concise.',
-    `Answer in plain text using these headings in order: ${sections.join(', ')}.`,
+    `Intraday Analysis: Analyze the NSE:${symbol}-EQ chart on the ${candleMinutes}-minute timeframe for ${displayDate(date)} (India time).`,
+    'Trend: price, EMA 9, EMA 21, VWAP and DMI/ADX 14. Give each value and whether price is above or below it. State which side leads, plus DI or minus DI, and the trend strength.',
+    'Momentum: RSI 14, ROC 12 and MACD (12,26,9) with signal and histogram.',
+    'Participation: last candle volume against the 20-candle average, and the last 10 candles against the 10 before.',
+    'Range & Triggers: today\'s open, high and low, the current trading range and how long it has held, the price that would confirm a bullish move, and the price that would confirm a bearish move.',
+    'News & Events: news about this company only from the last 3 days, with date, and any event today or the next trading day. Say "none found" if there is none. Ignore other companies with similar names.',
+    'Rules: Give the India time of the latest completed candle. Never use a minus or dash symbol. Write negative values in words, for example "minus DI 33.8", "MACD minus 0.57", "ROC minus 0.30%", "down 3.19%", "0.39% below price", and ranges as "131.15 to 132.66". Report readings only; do not give a buy or sell call.',
+    'Answer in plain text with these headings in order: Trend, Momentum, Participation, Range & Triggers, News & Events.',
   ].join('\n\n');
 }
 
