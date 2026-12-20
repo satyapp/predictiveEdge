@@ -49,6 +49,17 @@ export type PreOpenStock = {
   analysis: string;
 };
 
+export type ScreenerBroker = 'FYERS' | 'ZERODHA';
+
+/** How many stocks Level 1 compares: half the largest gainers, half the largest losers. */
+export const UNIVERSES = [50, 100] as const;
+export type Universe = typeof UNIVERSES[number];
+
+/** Level 2 plans every Level 1 stock; the Scalping plans card shows this many by default. */
+export const TOP_PLANS = 10;
+
+export type PreOpenLevelOneRequest = { broker: ScreenerBroker; brokerAccountId: string; universe: Universe; tradingDate: string };
+
 export type PreOpenLevelOneRun = {
   tradingDate: string;
   pricedAt: string;
@@ -58,6 +69,9 @@ export type PreOpenLevelOneRun = {
   pricedStocks: number;
   stocks: PreOpenStock[];
   warnings: string[];
+  /** Missing or null in runs saved by older versions. */
+  broker?: ScreenerBroker | null;
+  universe?: number;
 };
 
 export type ScalpPlan = {
@@ -82,6 +96,11 @@ export type ScalpPlan = {
   circuitLimits?: CircuitLimits | null;
   /** Set when the trade runs into a circuit. Missing in plans saved by older versions. */
   circuitRisk?: CircuitRisk | null;
+  /** Earlier sessions of five-minute candles Level 2 had. Missing or 0 in plans saved by older versions. */
+  sessions?: number;
+  /** 1 or 3 when Level 2 also had today's completed candles; null when the market had not opened. */
+  todayIntervalMinutes?: number | null;
+  todayCandles?: number;
 };
 
 export type PreOpenLevelTwoRun = {
@@ -96,8 +115,8 @@ export type PreOpenLevelTwoRun = {
 /** A Level 2 result with the Level 1 run it was planned from. */
 export type PreOpenLevelTwoResult = { levelOneRunId: string; run: PreOpenLevelTwoRun };
 
-export const runPreOpenLevelOne = (accessToken: string) =>
-  post<{ runId: string; run: PreOpenLevelOneRun }>(accessToken, '');
+export const runPreOpenLevelOne = (accessToken: string, request: PreOpenLevelOneRequest) =>
+  post<{ runId: string; run: PreOpenLevelOneRun }>(accessToken, '', request);
 
 export const runPreOpenLevelTwo = (accessToken: string, runId: string, brokerAccountId: string, symbol: string) =>
   post<PreOpenLevelTwoResult>(
@@ -133,9 +152,10 @@ export const runOneByOne = <T>(symbols: string[], analyze: (symbol: string) => P
   onResult: (symbol: string, result: PromiseSettledResult<T>) => void, isActive: () => boolean) =>
   runInParallel(symbols, 1, analyze, onResult, isActive);
 
-/** Today's newest Level 1 run and newest Level 2 plans, or null when the scan has not run today. */
-export async function loadLatestPreOpenScan(accessToken: string) {
-  const response = await authenticatedFetch(`${ENDPOINT}/latest`, { headers: { Authorization: `Bearer ${accessToken}` } });
+/** The newest Level 1 run and Level 2 plans of a date (today by default), or null when the screener has not run for it. */
+export async function loadLatestPreOpenScan(accessToken: string, date?: string) {
+  const query = date ? `?${new URLSearchParams({ date })}` : '';
+  const response = await authenticatedFetch(`${ENDPOINT}/latest${query}`, { headers: { Authorization: `Bearer ${accessToken}` } });
   if (response.status === 204) return null;
   if (!response.ok) throw await failure(response);
   return response.json() as Promise<{ runId: string; run: PreOpenLevelOneRun; plans: PreOpenLevelTwoResult[] }>;
@@ -241,6 +261,22 @@ export async function describeNseBands(accessToken: string, effectiveDate: strin
 }
 
 /** Adds a result. It replaces the stock's previous plan and every plan made from another Level 1 run. */
+const CONVICTION_ORDER = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+
+/** Plans with a trade come first, then by conviction, then by Level 1 rank. */
+export const rankPlans = (plans: ScalpPlan[]) => [...plans].sort((left, right) =>
+  Number(left.decision === 'NO_TRADE') - Number(right.decision === 'NO_TRADE')
+  || CONVICTION_ORDER[left.conviction] - CONVICTION_ORDER[right.conviction]
+  || left.levelOneRank - right.levelOneRank);
+
+/** What Level 2 planned from, for the line under each plan. */
+export function planEvidence(plan: ScalpPlan) {
+  const sessions = plan.sessions ? `${plan.sessions} sessions of 5-minute candles to ${plan.previousSession}`
+    : `${plan.previousSessionCandles} candles of ${plan.previousSession}`;
+  if (!plan.todayIntervalMinutes) return `the pre-open file and ${sessions}`;
+  return `the pre-open file, ${sessions}, the live quote and ${plan.todayCandles ?? 0} completed ${plan.todayIntervalMinutes}-minute candles of today`;
+}
+
 export const withResult = (results: PreOpenLevelTwoResult[], next: PreOpenLevelTwoResult) => [...results.filter((value) =>
   value.levelOneRunId === next.levelOneRunId && value.run.plan.symbol !== next.run.plan.symbol), next];
 

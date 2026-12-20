@@ -1,0 +1,80 @@
+%% Intraday Screener: what happens on "Get the Pre-open Qualified Stocks" (Level 1).
+%% Source: IntradayOpportunityEngine.tsx scan() -> PreOpenScalpController.levelOne -> PreOpenScalpService.runLevelOne
+flowchart TB
+    CLICK(["User clicks<br/>Get the Pre-open Qualified Stocks"])
+    FYERS_OK{"FYERS connected<br/>and account id known?"}
+    STOP_FYERS["Notice: connect or reconnect FYERS"]
+    POST["POST /api/chart-intelligence/v1/pre-open-scalps<br/>(Bearer token)"]
+
+    CLICK --> FYERS_OK
+    FYERS_OK -- No --> STOP_FYERS
+    FYERS_OK -- Yes --> POST
+
+    subgraph PHASE["1. Market phase (IST clock)"]
+        TIME{"Time now?"}
+        BEFORE["Before 9:00<br/>Error: pre-open not started"]
+        IND["9:00-9:08 INDICATIVE<br/>warning: prices indicative"]
+        FIN["9:08-9:15 FINAL"]
+        WIN["9:15-9:45 WINDOW_OPEN<br/>price = open, no auction volume"]
+        REV["After 9:45 REVIEW_ONLY<br/>warning: review only"]
+        TIME --> BEFORE
+        TIME --> IND
+        TIME --> FIN
+        TIME --> WIN
+        TIME --> REV
+    end
+    POST --> TIME
+
+    subgraph UNIVERSE["2. Build the list of stocks to scan"]
+        N500["Nifty 500 EQ symbols<br/>niftyindices.com CSV, cached 12 h"]
+        BANDCHG["NSE band change report (uploaded)<br/>add non-Nifty EQ stocks with a widened band"]
+        APPROVED{"FYERS-approved intraday<br/>list uploaded?"}
+        KEEP["Keep only approved symbols<br/>(error if none left)"]
+        ALL["Scan all symbols"]
+        BANDLIST["NSE complete band list (uploaded)<br/>band % per stock, wins over change report"]
+        N500 --> BANDCHG --> APPROVED
+        APPROVED -- Yes --> KEEP --> BANDLIST
+        APPROVED -- No --> ALL --> BANDLIST
+    end
+    IND --> N500
+    FIN --> N500
+    WIN --> N500
+    REV --> N500
+
+    subgraph PRICES["3. Live pre-open prices"]
+        QUOTES["FYERS quotes API, 50 symbols per call<br/>NSE:...-EQ, dated today<br/>prev close, price, volume, bid, ask"]
+        COVER{"Prices for at least<br/>80% of scanned stocks?"}
+        STOP_COVER["Error: try again after 9:08 AM"]
+        QUOTES --> COVER
+        COVER -- No --> STOP_COVER
+    end
+    BANDLIST --> QUOTES
+
+    subgraph SHORTLIST["4. Deterministic shortlist (our code)"]
+        PCT["% change = (price - prev close) / prev close"]
+        MOVERS["Top 20 gainers + top 20 losers<br/>by size of move"]
+        COUNTS["Ask for 20 stocks<br/>normally 10 gainers + 10 losers"]
+        PCT --> MOVERS --> COUNTS
+    end
+    COVER -- Yes --> PCT
+
+    subgraph LEVEL1["5. Level 1 AI: local Ollama (qwen3:8b)"]
+        PAR{"Parallel requests >= 2?"}
+        TWO["Gainers request + losers request<br/>sent together on virtual threads"]
+        ONE["One combined request"]
+        SEND["Per stock: symbol, prev close, pre-open price,<br/>% change, traded value (lakh), band change, band %"]
+        ANSWER["Answer per stock: bias, score 0-100,<br/>one-sentence analysis"]
+        PAR -- Yes --> TWO --> SEND
+        PAR -- No --> ONE --> SEND
+        SEND --> ANSWER
+    end
+    COUNTS --> PAR
+
+    subgraph RESULT["6. Rank, save and show"]
+        RANK["Drop unknown or repeated symbols<br/>sort by score, assign rank 1..20"]
+        WARN["Add warnings: missing band files,<br/>approved-list filter, phase notes"]
+        SAVE["Save run to analysis history<br/>PRE_OPEN_SCALP_LEVEL_ONE"]
+        SHOW["UI: Level 1 table (select stocks for Level 2)"]
+        RANK --> WARN --> SAVE --> SHOW
+    end
+    ANSWER --> RANK

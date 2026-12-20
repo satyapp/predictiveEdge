@@ -11,74 +11,106 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.predictiveedge.broker.domain.Candle;
 import org.predictiveedge.broker.domain.CandleInterval;
 import org.predictiveedge.broker.domain.HistoricalDataRequest;
 import org.predictiveedge.broker.domain.Instrument;
+import org.predictiveedge.broker.domain.LiveMarketDataInstrument;
 import org.predictiveedge.broker.domain.MarketDataInstrumentKind;
 import org.predictiveedge.broker.spi.BrokerContext;
 import org.predictiveedge.broker.spi.HistoricalMarketDataProvider;
 import org.predictiveedge.broker.spi.LiveMarketDataInstrumentResolver;
 import org.predictiveedge.chart.application.NsePriceBandChanges.BandChange;
-import org.predictiveedge.chart.application.NsePriceBandChanges.ChangeType;
 import org.predictiveedge.chart.application.NsePriceBandChanges.DailyChanges;
-import org.predictiveedge.chart.application.PreOpenQuoteSource.PreOpenQuote;
+import org.predictiveedge.chart.application.PreOpenScalp.Broker;
 import org.predictiveedge.chart.application.PreOpenScalp.CircuitLimits;
 import org.predictiveedge.chart.application.PreOpenScalp.CircuitRisk;
 import org.predictiveedge.chart.application.PreOpenScalp.CircuitSide;
 import org.predictiveedge.chart.application.PreOpenScalp.Direction;
 import org.predictiveedge.chart.application.PreOpenScalp.FiveMinuteCandle;
+import org.predictiveedge.chart.application.PreOpenScalp.IntradayCandle;
 import org.predictiveedge.chart.application.PreOpenScalp.LevelOneRun;
 import org.predictiveedge.chart.application.PreOpenScalp.LevelTwoRun;
 import org.predictiveedge.chart.application.PreOpenScalp.Mover;
 import org.predictiveedge.chart.application.PreOpenScalp.Phase;
 import org.predictiveedge.chart.application.PreOpenScalp.PlanDraft;
+import org.predictiveedge.chart.application.PreOpenScalp.PreviousSession;
 import org.predictiveedge.chart.application.PreOpenScalp.ScalpPlan;
 import org.predictiveedge.chart.application.PreOpenScalp.SelectedStock;
 import org.predictiveedge.chart.application.PreOpenScalp.Selection;
+import org.predictiveedge.chart.application.PreOpenScalp.SessionCandles;
 import org.predictiveedge.chart.application.PreOpenScalp.SessionSummary;
 import org.predictiveedge.chart.application.PreOpenScalp.Side;
 import org.predictiveedge.chart.application.PreOpenScalp.StockContext;
+import org.predictiveedge.chart.application.PreOpenScalp.TodayData;
+import org.predictiveedge.chart.application.StageOneActivityStore.PreOpenRow;
+import org.predictiveedge.chart.domain.PreOpenAuctionDetail;
 
 /**
- * Finds Nifty 500 pre-open movers and runs both AI levels. Level 1 selects and ranks the movers. Level 2 plans a
- * 9:15 to 9:45 AM scalp for a stock the user picks, from earlier sessions only.
+ * Runs both AI levels of the Intraday Screener from the NSE pre-open file the user uploaded for the trading date.
  *
- * <p>When the user uploaded today's NSE price band change report, EQ stocks whose band was widened are scanned too and
- * every mover carries its band revision as evidence. NSE's complete price band list gives every stock's band. With
- * either, a plan that runs into a circuit is flagged as a strong risk.
+ * <p>Level 1 keeps the file's rows that are in the broker's approved intraday list, takes the largest gainers and
+ * losers by the file's own %CHANGE, adds a summary of each stock's previous session, and asks the local model for its
+ * ten best stocks of each side. Level 2 plans one stock at a time from the pre-open row and the last three sessions of
+ * five-minute candles. When the market is already open on the trading date, it also gets the live quote and the
+ * candles of the trading date that have closed: one-minute candles before 9:18 AM IST and three-minute candles after.
+ * It never waits for the market to open.
+ *
+ * <p>NSE's complete price band list gives every stock's band, and the band change report says which bands changed.
+ * With either, a plan that runs into a circuit is flagged as a strong risk.
  */
 public final class PreOpenScalpService {
-    static final int SELECTED_STOCKS = 20;
-    static final int SHORTLIST_PER_SIDE = 20;
+    /** The universe sizes the user can choose. Half are gainers and half are losers. */
+    public static final Set<Integer> UNIVERSES = Set.of(50, 100);
+    static final int SELECTED_PER_SIDE = 10;
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
-    private static final LocalTime PRE_OPEN_START = LocalTime.of(9, 0);
-    private static final LocalTime ORDER_ENTRY_CLOSE = LocalTime.of(9, 8);
     private static final LocalTime WINDOW_START = LocalTime.of(9, 15);
     private static final LocalTime WINDOW_END = LocalTime.of(9, 45);
+    /** The first one-minute candle of the day has closed. */
+    private static final LocalTime FIRST_CANDLE_CLOSED = LocalTime.of(9, 16);
+    /** The first three-minute candle of the day has closed. */
+    private static final LocalTime THREE_MINUTE_CANDLES = LocalTime.of(9, 18);
+    private static final LocalTime LAST_HOUR = LocalTime.of(14, 30);
     private static final LocalTime SESSION_CLOSE = LocalTime.of(15, 30);
-    /** Enough calendar days for about ten sessions around weekends and holidays. */
+    /** Enough calendar days for three sessions around weekends and holidays. */
     private static final int HISTORY_DAYS = 16;
+    private static final int LEVEL_ONE_HISTORY_DAYS = 10;
     private static final int MAXIMUM_PREVIOUS_SESSION_AGE_DAYS = 7;
-    private static final int EARLIER_SESSIONS = 9;
-    private static final BigDecimal MINIMUM_COVERAGE = new BigDecimal("0.80");
+    /** Level 2 gets the previous session and the two before it. */
+    private static final int EARLIER_SESSIONS = 2;
+    /** Previous-session candles are read a few stocks at a time, so a run stays inside the broker's rate limit. */
+    private static final int HISTORY_PARALLEL_REQUESTS = 4;
+    /** FYERS allows 10 history requests a second. Eight leaves room for the rest of the application. */
+    static final Duration HISTORY_REQUEST_SPACING = Duration.ofMillis(125);
     /** A larger difference means the candles and today's previous close are on different price bases, such as a split. */
     private static final BigDecimal MAXIMUM_CLOSE_DIFFERENCE = new BigDecimal("0.05");
     private static final BigDecimal MAXIMUM_ENTRY_DISTANCE = new BigDecimal("0.05");
     private static final DateTimeFormatter CANDLE_TIME = DateTimeFormatter.ofPattern("HH:mm");
 
-    private final Nifty500Universe universe;
-    private final Supplier<PreOpenQuoteSource> quotes;
+    /** The rows of the newest NSE pre-open file the user uploaded for a trading date. */
+    @FunctionalInterface
+    public interface PreOpenFile {
+        List<PreOpenRow> rows(UUID userId, LocalDate tradingDate);
+    }
+
+    private final PreOpenFile preOpenFile;
     private final FyersIntradayApprovals approvals;
     private final NsePriceBandChanges bands;
     private final NsePriceBandList bandList;
@@ -86,16 +118,26 @@ public final class PreOpenScalpService {
     private final PreOpenLevelTwoPort levelTwo;
     private final LiveMarketDataInstrumentResolver instruments;
     private final HistoricalMarketDataProvider history;
+    private final Supplier<IntradayQuoteSource> quotes;
     private final Clock clock;
+    private final Duration historySpacing;
+    private final Object historyPace = new Object();
+    private long nextHistoryRequest = System.nanoTime();
 
-    /** @param quotes supplies null when no pre-open price source is configured */
-    public PreOpenScalpService(Nifty500Universe universe, Supplier<PreOpenQuoteSource> quotes,
-            FyersIntradayApprovals approvals, NsePriceBandChanges bands, NsePriceBandList bandList,
-            PreOpenLevelOnePort levelOne,
-            PreOpenLevelTwoPort levelTwo, LiveMarketDataInstrumentResolver instruments,
-            HistoricalMarketDataProvider history, Clock clock) {
-        this.universe = Objects.requireNonNull(universe);
-        this.quotes = Objects.requireNonNull(quotes);
+    /** @param quotes supplies null when no live quote source is configured */
+    public PreOpenScalpService(PreOpenFile preOpenFile, FyersIntradayApprovals approvals, NsePriceBandChanges bands,
+            NsePriceBandList bandList, PreOpenLevelOnePort levelOne, PreOpenLevelTwoPort levelTwo,
+            LiveMarketDataInstrumentResolver instruments, HistoricalMarketDataProvider history,
+            Supplier<IntradayQuoteSource> quotes, Clock clock) {
+        this(preOpenFile, approvals, bands, bandList, levelOne, levelTwo, instruments, history, quotes, clock,
+                HISTORY_REQUEST_SPACING);
+    }
+
+    PreOpenScalpService(PreOpenFile preOpenFile, FyersIntradayApprovals approvals, NsePriceBandChanges bands,
+            NsePriceBandList bandList, PreOpenLevelOnePort levelOne, PreOpenLevelTwoPort levelTwo,
+            LiveMarketDataInstrumentResolver instruments, HistoricalMarketDataProvider history,
+            Supplier<IntradayQuoteSource> quotes, Clock clock, Duration historySpacing) {
+        this.preOpenFile = Objects.requireNonNull(preOpenFile);
         this.approvals = Objects.requireNonNull(approvals);
         this.bands = Objects.requireNonNull(bands);
         this.bandList = Objects.requireNonNull(bandList);
@@ -103,41 +145,52 @@ public final class PreOpenScalpService {
         this.levelTwo = Objects.requireNonNull(levelTwo);
         this.instruments = Objects.requireNonNull(instruments);
         this.history = Objects.requireNonNull(history);
+        this.quotes = Objects.requireNonNull(quotes);
         this.clock = Objects.requireNonNull(clock);
+        this.historySpacing = Objects.requireNonNull(historySpacing);
     }
 
     /** Today's date in the Indian market. */
     public LocalDate tradingDate() { return LocalDate.ofInstant(clock.instant(), MARKET_ZONE); }
 
-    public LevelOneRun runLevelOne(UUID userId) {
+    /**
+     * @param universe how many stocks Level 1 compares: the largest {@code universe / 2} gainers and the largest
+     *                 {@code universe / 2} losers of the approved stocks in the pre-open file
+     */
+    public LevelOneRun runLevelOne(UUID userId, String brokerAccountId, Broker broker, int universe,
+            LocalDate tradingDate) {
         Objects.requireNonNull(userId, "User id is required");
-        Instant pricedAt = clock.instant();
-        LocalDate tradingDate = LocalDate.ofInstant(pricedAt, MARKET_ZONE);
-        Phase phase = phase(LocalTime.ofInstant(pricedAt, MARKET_ZONE));
-        PreOpenQuoteSource source = quotes.get();
-        if (source == null) throw new IllegalStateException("Pre-open prices need the FYERS connection to be enabled.");
+        Objects.requireNonNull(broker, "Broker is required");
+        Objects.requireNonNull(tradingDate, "Trading date is required");
+        if (broker != Broker.FYERS)
+            throw new IllegalArgumentException("Zerodha is not available yet because its approved intraday list "
+                    + "cannot be uploaded. Choose FYERS.");
+        if (brokerAccountId == null || brokerAccountId.isBlank())
+            throw new IllegalArgumentException("Connect FYERS in Settings before you run the screener.");
+        if (!UNIVERSES.contains(universe))
+            throw new IllegalArgumentException("Universe must be 50 or 100 stocks.");
+        LocalDate today = tradingDate();
+        if (tradingDate.isAfter(today)) throw new IllegalArgumentException("The date cannot be after today.");
 
-        Set<String> nifty = universe.equitySymbols();
+        List<PreOpenRow> rows = preOpenFile.rows(userId, tradingDate);
+        if (rows.isEmpty())
+            throw new IllegalArgumentException("No NSE pre-open market file was uploaded for " + tradingDate
+                    + ". Upload it in Stock Search first.");
+        var approved = approvals.findLatestOnOrBefore(userId, tradingDate).orElseThrow(() ->
+                new IllegalArgumentException("Upload your FYERS-approved intraday stock list in Stock Search first."));
+        List<PreOpenRow> inList = rows.stream().filter(row -> approved.symbols().contains(row.symbol())).toList();
+        if (inList.isEmpty())
+            throw new IllegalArgumentException("No stock in the pre-open file of " + tradingDate
+                    + " is in your FYERS-approved intraday list of " + approved.tradingDate() + ".");
+
         var warnings = new ArrayList<String>();
+        if (!approved.tradingDate().equals(tradingDate))
+            warnings.add("Used your FYERS-approved intraday list of " + approved.tradingDate()
+                    + ", the newest one on or before " + tradingDate + ".");
         DailyChanges bandReport = bands.find(userId, tradingDate).orElse(null);
         Map<String, BandChange> bandChanges = bandReport == null ? Map.of() : bandReport.changes().stream()
                 .filter(BandChange::intradaySeries)
                 .collect(Collectors.toUnmodifiableMap(BandChange::symbol, change -> change));
-        // A widened band is found before the open, instead of waiting for the stock to show up among the movers.
-        var widened = bandChanges.values().stream()
-                .filter(change -> change.changeType() == ChangeType.RELAXATION && !nifty.contains(change.symbol()))
-                .map(BandChange::symbol).sorted().toList();
-        var scanned = new LinkedHashSet<>(nifty);
-        scanned.addAll(widened);
-        Set<String> symbols = Set.copyOf(scanned);
-        var approved = approvals.findLatestOnOrBefore(userId, tradingDate).orElse(null);
-        if (approved != null) {
-            symbols = symbols.stream().filter(approved.symbols()::contains).collect(Collectors.toUnmodifiableSet());
-            if (symbols.isEmpty())
-                throw new IllegalArgumentException("No stock to scan is in your FYERS-approved intraday list.");
-            warnings.add("Only the " + symbols.size() + " stocks in your FYERS-approved intraday list of "
-                    + approved.tradingDate() + " were scanned.");
-        }
         NsePriceBandList.DailyList completeList = bandList.find(userId, tradingDate).orElse(null);
         if (bandReport == null && completeList == null)
             warnings.add("No NSE price band list or band change report was uploaded for " + tradingDate
@@ -145,46 +198,56 @@ public final class PreOpenScalpService {
         else if (completeList == null)
             warnings.add("No NSE complete price band list was uploaded for " + tradingDate
                     + ", so circuit limits are known only for stocks whose band changed.");
-        else if (bandReport == null)
-            warnings.add("No NSE price band change report was uploaded for " + tradingDate
-                    + ", so stocks outside the Nifty 500 with a widened band were not added.");
-        if (bandReport != null) {
-            var added = widened.stream().filter(symbols::contains).toList();
-            if (!added.isEmpty())
-                warnings.add("Also scanned " + added.size() + " EQ stocks outside the Nifty 500 whose price band was "
-                        + "widened today: " + String.join(", ", added) + ". Check their liquidity before you trade.");
-        }
-        boolean sessionOpen = phase == Phase.WINDOW_OPEN || phase == Phase.REVIEW_ONLY;
-        List<PreOpenQuote> priced = source.fetch(userId, symbols, tradingDate, sessionOpen);
-        // A partial scan could miss the largest movers without anyone noticing.
-        if (BigDecimal.valueOf(priced.size())
-                .compareTo(MINIMUM_COVERAGE.multiply(BigDecimal.valueOf(symbols.size()))) < 0)
-            throw new IllegalStateException("FYERS has today's pre-open price for only " + priced.size() + " of "
-                    + symbols.size() + " stocks. Try again after 9:08 AM IST on a trading day.");
-
         // The complete list is the day's full record of bands, so it wins over the change report.
-        java.util.function.Function<String, BigDecimal> bandOf = completeList != null
+        Function<String, BigDecimal> bandOf = completeList != null
                 ? symbol -> completeList.band(symbol).orElse(null)
                 : symbol -> bandChanges.containsKey(symbol) ? bandChanges.get(symbol).toPercent() : null;
-        List<Mover> gainers = movers(priced, Side.GAINER, bandChanges, bandOf);
-        List<Mover> losers = movers(priced, Side.LOSER, bandChanges, bandOf);
+
+        List<Mover> priced = inList.stream().map(row -> mover(row, bandChanges, bandOf)).flatMap(Optional::stream)
+                .toList();
+        int unpriced = inList.size() - priced.size();
+        if (unpriced > 0)
+            warnings.add(unpriced + " approved stocks have no %CHANGE or price in the pre-open file, or did not move, "
+                    + "and were left out.");
+        int perSide = universe / 2;
+        List<Mover> gainers = priced.stream().filter(mover -> mover.side() == Side.GAINER)
+                .sorted(Comparator.comparing(Mover::percentChange).reversed().thenComparing(Mover::symbol))
+                .limit(perSide).toList();
+        List<Mover> losers = priced.stream().filter(mover -> mover.side() == Side.LOSER)
+                .sorted(Comparator.comparing(Mover::percentChange).thenComparing(Mover::symbol))
+                .limit(perSide).toList();
         if (gainers.isEmpty() && losers.isEmpty())
-            throw new IllegalStateException("No Nifty 500 stock has moved in the pre-open session yet.");
-        int half = SELECTED_STOCKS / 2;
-        int loserCount = Math.min(losers.size(), Math.max(half, SELECTED_STOCKS - gainers.size()));
-        int gainerCount = Math.min(gainers.size(), SELECTED_STOCKS - loserCount);
+            throw new IllegalStateException("No approved stock moved in the pre-open file of " + tradingDate + ".");
+        if (gainers.size() < perSide || losers.size() < perSide)
+            warnings.add("The file has " + gainers.size() + " approved gainers and " + losers.size()
+                    + " approved losers, fewer than the " + perSide + " of each side you asked for.");
+
+        var missing = new ArrayList<String>();
+        Map<String, PreviousSession> sessions = previousSessions(
+                BrokerContext.withoutCredentials(userId, brokerAccountId),
+                Stream.concat(gainers.stream(), losers.stream()).toList(), tradingDate, missing);
+        gainers = gainers.stream().map(mover -> mover.withPreviousSession(sessions.get(mover.symbol()))).toList();
+        losers = losers.stream().map(mover -> mover.withPreviousSession(sessions.get(mover.symbol()))).toList();
+        if (!missing.isEmpty())
+            warnings.add("No usable previous-session candles for " + String.join(", ", missing)
+                    + ", so Level 1 compared them on the pre-open file alone.");
+
+        int gainerCount = Math.min(SELECTED_PER_SIDE, gainers.size());
+        int loserCount = Math.min(SELECTED_PER_SIDE, losers.size());
         List<SelectedStock> selected = selected(gainers, gainerCount, losers, loserCount);
         if (selected.size() < gainerCount + loserCount)
             warnings.add("Level 1 returned " + selected.size() + " usable stocks instead of "
                     + (gainerCount + loserCount) + ".");
-        if (phase == Phase.INDICATIVE)
-            warnings.add("These prices are indicative. Run the scan again after 9:08 AM IST for the final prices.");
-        if (sessionOpen)
-            warnings.add("Auction volume is unavailable after 9:15 AM IST, so Level 1 ranked the stocks on price only.");
-        if (phase == Phase.REVIEW_ONLY)
+        Phase phase = phase(tradingDate);
+        if (tradingDate.isBefore(today))
+            warnings.add(tradingDate + " is a past date. Level 2 plans it from the pre-open file and the three "
+                    + "sessions before it, without live prices.");
+        else if (phase == Phase.REVIEW_ONLY)
             warnings.add("The 9:15 to 9:45 AM window is over. Use this run for review only.");
-        return new LevelOneRun(tradingDate, pricedAt, phase, levelOne.model(), symbols.size(), priced.size(),
-                selected, warnings);
+        Instant pricedAt = rows.stream().map(PreOpenRow::storedAt).filter(Objects::nonNull)
+                .max(Comparator.naturalOrder()).orElse(clock.instant());
+        return new LevelOneRun(tradingDate, pricedAt, phase, levelOne.model(), inList.size(), priced.size(),
+                selected, warnings, broker, universe, Stream.concat(gainers.stream(), losers.stream()).toList());
     }
 
     /** Plans one stock. A request never holds two stocks, so the model cannot mix their candles or prices. */
@@ -193,50 +256,117 @@ public final class PreOpenScalpService {
         Objects.requireNonNull(run, "Level 1 run is required");
         SelectedStock stock = run.stocks().stream().filter(value -> value.mover().symbol().equals(symbol)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException(symbol + " is not in this Level 1 ranking."));
-        StockContext context = stockContext(BrokerContext.withoutCredentials(userId, brokerAccountId), stock,
+        StockContext context = stockContext(userId, BrokerContext.withoutCredentials(userId, brokerAccountId), stock,
                 run.tradingDate(), circuitLimits(stock.mover()));
         ScalpPlan plan = plan(context, levelTwo.plan(run.tradingDate(), context));
         return new LevelTwoRun(run.tradingDate(), clock.instant(), levelTwo.model(), CANDLE_TIME.format(WINDOW_START),
                 CANDLE_TIME.format(WINDOW_END), plan);
     }
 
-    private static Phase phase(LocalTime time) {
-        if (time.isBefore(PRE_OPEN_START))
-            throw new IllegalArgumentException("Pre-open prices start at 9:00 AM IST. The final prices are ready after 9:08 AM.");
-        if (time.isBefore(ORDER_ENTRY_CLOSE)) return Phase.INDICATIVE;
+    /** A past date is only useful for review. On the trading date the phase follows the clock. */
+    private Phase phase(LocalDate tradingDate) {
+        Instant now = clock.instant();
+        if (tradingDate.isBefore(LocalDate.ofInstant(now, MARKET_ZONE))) return Phase.REVIEW_ONLY;
+        LocalTime time = LocalTime.ofInstant(now, MARKET_ZONE);
         if (time.isBefore(WINDOW_START)) return Phase.FINAL;
         return time.isBefore(WINDOW_END) ? Phase.WINDOW_OPEN : Phase.REVIEW_ONLY;
     }
 
-    /** The largest movers on one side, largest first. */
-    private static List<Mover> movers(List<PreOpenQuote> quotes, Side side, Map<String, BandChange> bands,
-            java.util.function.Function<String, BigDecimal> bandOf) {
-        int sign = side == Side.GAINER ? 1 : -1;
-        return quotes.stream().map(quote -> new Mover(quote.symbol(), side, quote.previousClose(),
-                        quote.preOpenPrice(), percentChange(quote), quote.auctionVolume(), quote.bid(), quote.ask(),
-                        bands.get(quote.symbol()), bandOf.apply(quote.symbol())))
-                .filter(mover -> mover.percentChange().signum() == sign)
-                .sorted(Comparator.comparing((Mover mover) -> mover.percentChange().abs()).reversed()
-                        .thenComparing(Mover::symbol))
-                .limit(SHORTLIST_PER_SIDE).toList();
+    /**
+     * A stock of the pre-open file, with the file's own %CHANGE. Empty when the file has no %CHANGE, no previous close
+     * or no auction price for it, or when it did not move.
+     */
+    private static Optional<Mover> mover(PreOpenRow row, Map<String, BandChange> bands,
+            Function<String, BigDecimal> bandOf) {
+        PreOpenAuctionDetail detail = row.detail();
+        if (detail == null || detail.percentChange() == null || detail.percentChange().signum() == 0)
+            return Optional.empty();
+        BigDecimal price = positive(detail.finalPrice()) != null ? detail.finalPrice()
+                : positive(detail.indicativeEquilibriumPrice());
+        if (price == null || positive(detail.previousClose()) == null) return Optional.empty();
+        Long volume = detail.finalVolume() != null ? detail.finalVolume() : detail.indicativeEquilibriumQuantity();
+        return Optional.of(new Mover(row.symbol(), detail.percentChange().signum() > 0 ? Side.GAINER : Side.LOSER,
+                detail.previousClose(), price, detail.percentChange(), volume, detail.bestBidPrice(),
+                detail.bestAskPrice(), bands.get(row.symbol()), bandOf.apply(row.symbol()), detail, null));
     }
 
-    private static BigDecimal percentChange(PreOpenQuote quote) {
-        return quote.preOpenPrice().subtract(quote.previousClose()).multiply(BigDecimal.valueOf(100))
-                .divide(quote.previousClose(), 2, RoundingMode.HALF_UP);
+    private static BigDecimal positive(BigDecimal value) { return value != null && value.signum() > 0 ? value : null; }
+
+    /**
+     * Reads the previous session of every stock, a few at a time and spaced out for the broker's rate limit. A stock
+     * whose candles cannot be read, or do not match its previous close, is added to {@code missing}.
+     */
+    private Map<String, PreviousSession> previousSessions(BrokerContext context, List<Mover> movers,
+            LocalDate tradingDate, List<String> missing) {
+        var sessions = new ConcurrentHashMap<String, PreviousSession>();
+        var gate = new Semaphore(HISTORY_PARALLEL_REQUESTS);
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (Mover mover : movers) {
+                threads.submit(() -> {
+                    gate.acquireUninterruptibly();
+                    try {
+                        previousSession(context, mover, tradingDate)
+                                .ifPresent(session -> sessions.put(mover.symbol(), session));
+                    } catch (RuntimeException failure) {
+                        // The stock is still compared, on the pre-open file alone.
+                    } finally {
+                        gate.release();
+                    }
+                });
+            }
+        }
+        movers.stream().map(Mover::symbol).filter(symbol -> !sessions.containsKey(symbol)).forEach(missing::add);
+        return Map.copyOf(sessions);
+    }
+
+    private Optional<PreviousSession> previousSession(BrokerContext context, Mover mover, LocalDate tradingDate) {
+        LiveMarketDataInstrument resolved = equity(context, mover.symbol());
+        Instant to = tradingDate.atStartOfDay(MARKET_ZONE).toInstant();
+        waitForHistoryTurn();
+        var sessions = sessions(history.historicalCandles(context, new HistoricalDataRequest(resolved.instrument(),
+                resolved.providerInstrumentId(), CandleInterval.FIVE_MINUTES,
+                to.minus(Duration.ofDays(LEVEL_ONE_HISTORY_DAYS)), to, false, false)), to);
+        if (sessions.isEmpty() || sessions.firstKey().isBefore(tradingDate.minusDays(MAXIMUM_PREVIOUS_SESSION_AGE_DAYS)))
+            return Optional.empty();
+        List<Candle> previous = sessions.firstEntry().getValue();
+        SessionSummary summary = summary(sessions.firstKey(), previous);
+        if (!sameBasis(summary, mover)) return Optional.empty();
+        List<Candle> firstThirty = previous.stream().filter(candle -> marketTime(candle).isBefore(WINDOW_END)).toList();
+        List<Candle> lastHour = previous.stream().filter(candle -> !marketTime(candle).isBefore(LAST_HOUR)).toList();
+        BigDecimal lastHourChange = lastHour.isEmpty() ? null : lastHour.getLast().close()
+                .subtract(lastHour.getFirst().open()).multiply(BigDecimal.valueOf(100))
+                .divide(lastHour.getFirst().open(), 2, RoundingMode.HALF_UP);
+        return Optional.of(new PreviousSession(summary.date(), summary.open(), summary.high(), summary.low(),
+                summary.close(), summary.volume(), vwap(previous), high(firstThirty), low(firstThirty), lastHourChange,
+                averageRange(previous)));
+    }
+
+    /** Holds each history request back until its turn, so requests start at most once per spacing. */
+    private void waitForHistoryTurn() {
+        if (historySpacing.isZero()) return;
+        long wait;
+        synchronized (historyPace) {
+            long now = System.nanoTime();
+            long start = Math.max(now, nextHistoryRequest);
+            nextHistoryRequest = start + historySpacing.toNanos();
+            wait = start - now;
+        }
+        if (wait > 0) LockSupport.parkNanos(wait);
     }
 
     private List<SelectedStock> selected(List<Mover> gainers, int gainerCount, List<Mover> losers, int loserCount) {
         var shortlist = new HashMap<String, Mover>();
         gainers.forEach(mover -> shortlist.put(mover.symbol(), mover));
         losers.forEach(mover -> shortlist.put(mover.symbol(), mover));
+        var left = new EnumMap<Side, Integer>(Map.of(Side.GAINER, gainerCount, Side.LOSER, loserCount));
         // Each symbol is removed when it is used, so unknown and repeated symbols are ignored.
         var choices = levelOne.select(gainers, gainerCount, losers, loserCount).stream()
                 .sorted(Comparator.comparingInt(Selection::score).reversed()).toList();
         var selected = new ArrayList<SelectedStock>();
         for (Selection choice : choices) {
             Mover mover = shortlist.remove(choice.symbol());
-            if (mover == null || selected.size() == gainerCount + loserCount) continue;
+            if (mover == null || left.get(mover.side()) == 0) continue;
+            left.merge(mover.side(), -1, Integer::sum);
             selected.add(new SelectedStock(selected.size() + 1, mover, choice.bias(), choice.score(),
                     choice.analysis()));
         }
@@ -255,47 +385,115 @@ public final class PreOpenScalpService {
                 mover.previousClose().add(move).setScale(2, RoundingMode.FLOOR));
     }
 
-    private StockContext stockContext(BrokerContext context, SelectedStock stock, LocalDate tradingDate,
-            CircuitLimits limits) {
-        Mover mover = stock.mover();
-        var resolved = instruments.resolve(context, List.of(new Instrument("NSE", mover.symbol()))).getFirst();
+    private LiveMarketDataInstrument equity(BrokerContext context, String symbol) {
+        var resolved = instruments.resolve(context, List.of(new Instrument("NSE", symbol))).getFirst();
         if (resolved.kind() != MarketDataInstrumentKind.EQUITY)
             throw new IllegalArgumentException("The instrument is not a cash equity");
-        // The range ends before the trading date, so Level 2 never sees the session it is planning.
+        return resolved;
+    }
+
+    private StockContext stockContext(UUID userId, BrokerContext context, SelectedStock stock, LocalDate tradingDate,
+            CircuitLimits limits) {
+        Mover mover = stock.mover();
+        var resolved = equity(context, mover.symbol());
+        // The range ends before the trading date. Candles of the trading date are added only as today's data.
         Instant to = tradingDate.atStartOfDay(MARKET_ZONE).toInstant();
-        var sessions = new TreeMap<LocalDate, List<Candle>>(Comparator.reverseOrder());
-        history.historicalCandles(context, new HistoricalDataRequest(resolved.instrument(),
-                        resolved.providerInstrumentId(), CandleInterval.FIVE_MINUTES,
-                        to.minus(Duration.ofDays(HISTORY_DAYS)), to, false, false)).stream()
-                .filter(candle -> candle.timestamp().isBefore(to) && regularSession(candle))
-                .sorted(Comparator.comparing(Candle::timestamp))
-                .forEach(candle -> sessions.computeIfAbsent(
-                        LocalDate.ofInstant(candle.timestamp(), MARKET_ZONE), date -> new ArrayList<>()).add(candle));
+        var sessions = sessions(history.historicalCandles(context, new HistoricalDataRequest(resolved.instrument(),
+                resolved.providerInstrumentId(), CandleInterval.FIVE_MINUTES, to.minus(Duration.ofDays(HISTORY_DAYS)),
+                to, false, false)), to);
         if (sessions.isEmpty()
                 || sessions.firstKey().isBefore(tradingDate.minusDays(MAXIMUM_PREVIOUS_SESSION_AGE_DAYS)))
             throw new IllegalStateException("No recent previous-day five-minute candles");
 
         List<Candle> previous = sessions.firstEntry().getValue();
         SessionSummary summary = summary(sessions.firstKey(), previous);
-        BigDecimal difference = summary.close().subtract(mover.previousClose()).abs();
-        if (difference.compareTo(mover.previousClose().multiply(MAXIMUM_CLOSE_DIFFERENCE)) > 0)
+        if (!sameBasis(summary, mover))
             throw new IllegalStateException("Previous-day candles do not match today's previous close, "
                     + "possibly because of a corporate action");
         List<Candle> sameWindow = previous.stream()
                 .filter(candle -> marketTime(candle).isBefore(WINDOW_END)).toList();
         return new StockContext(stock, summary, vwap(previous), high(sameWindow), low(sameWindow),
-                averageRange(previous), previous.stream().map(candle -> new FiveMinuteCandle(
-                        CANDLE_TIME.format(marketTime(candle)), candle.open(), candle.high(), candle.low(),
-                        candle.close(), candle.volume())).toList(),
+                averageRange(previous), fiveMinuteCandles(previous),
                 sessions.entrySet().stream().skip(1).limit(EARLIER_SESSIONS)
-                        .map(session -> summary(session.getKey(), session.getValue())).toList(), limits);
+                        .map(session -> new SessionCandles(summary(session.getKey(), session.getValue()),
+                                fiveMinuteCandles(session.getValue()))).toList(),
+                limits, today(userId, context, resolved, mover.symbol(), tradingDate));
     }
 
-    /** Keeps the model's trade only when its prices are consistent with its direction and the pre-open price. */
+    /**
+     * What the trading date has shown so far. Null for a past date, before 9:16 AM IST when no candle has closed yet,
+     * and when the broker returns neither a quote nor a closed candle. A request built before 9:18 AM IST gets
+     * one-minute candles; a later one gets three-minute candles. A candle still forming is never included.
+     */
+    private TodayData today(UUID userId, BrokerContext context, LiveMarketDataInstrument resolved, String symbol,
+            LocalDate tradingDate) {
+        Instant now = clock.instant();
+        if (!tradingDate.equals(LocalDate.ofInstant(now, MARKET_ZONE))) return null;
+        LocalTime time = LocalTime.ofInstant(now, MARKET_ZONE);
+        if (time.isBefore(FIRST_CANDLE_CLOSED)) return null;
+        int minutes = time.isBefore(THREE_MINUTE_CANDLES) ? 1 : 3;
+        Instant open = tradingDate.atTime(WINDOW_START).atZone(MARKET_ZONE).toInstant();
+        Instant close = tradingDate.atTime(SESSION_CLOSE).atZone(MARKET_ZONE).toInstant();
+        Instant to = now.isBefore(close) ? now : close;
+        Duration length = Duration.ofMinutes(minutes);
+        List<IntradayCandle> candles;
+        try {
+            candles = history.historicalCandles(context, new HistoricalDataRequest(resolved.instrument(),
+                            resolved.providerInstrumentId(),
+                            minutes == 1 ? CandleInterval.MINUTE : CandleInterval.THREE_MINUTES, open, to, false, false))
+                    .stream()
+                    .filter(candle -> !candle.timestamp().isBefore(open) && candle.timestamp().isBefore(close)
+                            && !candle.timestamp().plus(length).isAfter(now))
+                    .sorted(Comparator.comparing(Candle::timestamp))
+                    .map(candle -> new IntradayCandle(CANDLE_TIME.format(marketTime(candle)), candle.open(),
+                            candle.high(), candle.low(), candle.close(), candle.volume()))
+                    .toList();
+        } catch (RuntimeException failure) {
+            // The plan is still made, from the earlier sessions and the quote.
+            candles = List.of();
+        }
+        IntradayQuoteSource.LiveQuote quote = null;
+        IntradayQuoteSource source = quotes.get();
+        if (source != null) {
+            try {
+                quote = source.quote(userId, symbol).orElse(null);
+            } catch (RuntimeException failure) {
+                // The plan is still made without the quote.
+            }
+        }
+        return candles.isEmpty() && quote == null ? null : new TodayData(minutes, now, quote, candles);
+    }
+
+    /** Regular-session candles before {@code to}, grouped by day with the newest day first. */
+    private static TreeMap<LocalDate, List<Candle>> sessions(List<Candle> candles, Instant to) {
+        var sessions = new TreeMap<LocalDate, List<Candle>>(Comparator.reverseOrder());
+        candles.stream().filter(candle -> candle.timestamp().isBefore(to) && regularSession(candle))
+                .sorted(Comparator.comparing(Candle::timestamp))
+                .forEach(candle -> sessions.computeIfAbsent(
+                        LocalDate.ofInstant(candle.timestamp(), MARKET_ZONE), date -> new ArrayList<>()).add(candle));
+        return sessions;
+    }
+
+    private static boolean sameBasis(SessionSummary previous, Mover mover) {
+        BigDecimal difference = previous.close().subtract(mover.previousClose()).abs();
+        return difference.compareTo(mover.previousClose().multiply(MAXIMUM_CLOSE_DIFFERENCE)) <= 0;
+    }
+
+    private static List<FiveMinuteCandle> fiveMinuteCandles(List<Candle> candles) {
+        return candles.stream().map(candle -> new FiveMinuteCandle(CANDLE_TIME.format(marketTime(candle)),
+                candle.open(), candle.high(), candle.low(), candle.close(), candle.volume())).toList();
+    }
+
+    /**
+     * Keeps the model's trade only when its prices are consistent with its direction and the current price: the last
+     * traded price once the market is open, otherwise the pre-open price.
+     */
     private static ScalpPlan plan(StockContext context, PlanDraft draft) {
         SelectedStock stock = context.stock();
-        String problem = draft.decision() == Direction.NO_TRADE ? null
-                : priceProblem(draft, stock.mover().preOpenPrice());
+        TodayData today = context.today();
+        BigDecimal reference = referencePrice(context);
+        String problem = draft.decision() == Direction.NO_TRADE ? null : priceProblem(draft, reference,
+                reference == stock.mover().preOpenPrice() ? "the pre-open price" : "the last traded price");
         boolean trade = draft.decision() != Direction.NO_TRADE && problem == null;
         BigDecimal riskReward = trade ? draft.target().subtract(draft.entry()).abs()
                 .divide(draft.entry().subtract(draft.stopLoss()).abs(), 2, RoundingMode.HALF_UP) : null;
@@ -305,7 +503,16 @@ public final class PreOpenScalpService {
                 problem == null ? draft.trigger() : "No trade. " + problem, draft.rationale(), draft.risk(),
                 context.previousSession().date(), context.previousCandles().size(), stock.bias(),
                 trade ? conflict(stock.bias(), draft) : null, context.circuitLimits(),
-                trade ? circuitRisk(draft, context.circuitLimits()) : null);
+                trade ? circuitRisk(draft, context.circuitLimits()) : null, 1 + context.earlierSessions().size(),
+                today == null ? null : today.intervalMinutes(), today == null ? 0 : today.candles().size());
+    }
+
+    private static BigDecimal referencePrice(StockContext context) {
+        TodayData today = context.today();
+        if (today != null && today.quote() != null && positive(today.quote().lastPrice()) != null)
+            return today.quote().lastPrice();
+        if (today != null && !today.candles().isEmpty()) return today.candles().getLast().close();
+        return context.stock().mover().preOpenPrice();
     }
 
     /** The directions decide whether there is a conflict, not the model's text. */
@@ -315,15 +522,15 @@ public final class PreOpenScalpService {
         return reason == null || reason.isBlank() ? "Level 2 did not explain the difference." : reason.strip();
     }
 
-    private static String priceProblem(PlanDraft draft, BigDecimal preOpenPrice) {
+    private static String priceProblem(PlanDraft draft, BigDecimal price, String priceName) {
         if (draft.entry() == null || draft.stopLoss() == null || draft.target() == null
                 || draft.entry().signum() <= 0 || draft.stopLoss().signum() <= 0 || draft.target().signum() <= 0)
             return "Level 2 left out the entry, stop or target price.";
         int sign = draft.decision() == Direction.LONG ? 1 : -1;
         if (draft.entry().compareTo(draft.stopLoss()) != sign || draft.target().compareTo(draft.entry()) != sign)
             return "Level 2 returned a stop or target on the wrong side of the entry.";
-        if (draft.entry().subtract(preOpenPrice).abs().compareTo(preOpenPrice.multiply(MAXIMUM_ENTRY_DISTANCE)) > 0)
-            return "Level 2 returned an entry more than 5% away from the pre-open price.";
+        if (draft.entry().subtract(price).abs().compareTo(price.multiply(MAXIMUM_ENTRY_DISTANCE)) > 0)
+            return "Level 2 returned an entry more than 5% away from " + priceName + ".";
         return null;
     }
 

@@ -59,6 +59,14 @@ public interface StageOneActivityStore {
     java.util.Optional<PreOpenRow> preOpenRowForSearch(UUID userId, UUID searchId, String symbol);
 
     /**
+     * Every row of the user's most recent pre-open run on {@code tradingDate}: the newest NSE pre-open file uploaded
+     * for that day. Empty when no file was uploaded for that day.
+     */
+    default List<PreOpenRow> latestPreOpenRows(UUID userId, LocalDate tradingDate) {
+        throw new UnsupportedOperationException("This store does not read pre-open runs");
+    }
+
+    /**
      * Writes one data type's evidence for one selected stock. {@code evidenceJson} is the JSON array of that domain's
      * provider evidence, as the collector produces it. The selection must already be recorded.
      */

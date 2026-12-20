@@ -1,0 +1,65 @@
+%% Intraday Screener: sequence for "Get the Pre-open Qualified Stocks" (Level 1).
+%% Source: IntradayOpportunityEngine.tsx scan() -> PreOpenScalpController.levelOne -> PreOpenScalpService.runLevelOne
+sequenceDiagram
+    autonumber
+    actor User
+    participant UI as Web UI<br/>IntradayOpportunityEngine
+    participant API as PreOpenScalpController
+    participant SVC as PreOpenScalpService
+    participant NIFTY as Nifty500Universe<br/>(niftyindices.com)
+    participant DB as PostgreSQL<br/>(uploaded lists, history)
+    participant FY as FYERS quotes API
+    participant L1 as OllamaPreOpenLevelOne
+    participant OLL as Ollama qwen3:8b<br/>(host, 2 slots)
+
+    User->>UI: Click "Get the Pre-open Qualified Stocks"
+    UI->>UI: Check FYERS connected and account id
+    UI->>API: POST /pre-open-scalps (Bearer token)
+    API->>SVC: runLevelOne(userId)
+    SVC->>SVC: Work out phase from IST time<br/>(error before 9:00)
+
+    SVC->>NIFTY: equitySymbols()
+    alt Cached less than 12 h ago
+        NIFTY-->>SVC: Cached Nifty 500 EQ symbols
+    else Cache expired
+        NIFTY->>NIFTY: Download ind_nifty500list.csv
+        NIFTY-->>SVC: Nifty 500 EQ symbols
+    end
+
+    SVC->>DB: Band change report for today
+    DB-->>SVC: Band changes (or none)
+    SVC->>SVC: Add non-Nifty EQ stocks with a widened band
+    SVC->>DB: Latest FYERS-approved list on or before today
+    DB-->>SVC: Approved symbols (or none)
+    SVC->>SVC: Keep only approved symbols, if a list exists
+    SVC->>DB: Complete price band list for today
+    DB-->>SVC: Band % per stock (or none)
+
+    loop Every 50 symbols
+        SVC->>FY: quotes(NSE:SYMBOL-EQ, ...)
+        FY-->>SVC: prev close, lp/open, volume, bid, ask, quote date
+    end
+    SVC->>SVC: Keep today's NSE EQ quotes
+    alt Prices for fewer than 80% of stocks
+        SVC-->>API: Error: try again after 9:08 AM
+        API-->>UI: Error response
+        UI-->>User: Show notice
+    end
+
+    SVC->>SVC: % change per stock<br/>top 20 gainers + top 20 losers<br/>ask for 20 (normally 10 + 10)
+    SVC->>L1: select(gainers, 10, losers, 10)
+    par Gainers request
+        L1->>OLL: POST /api/chat (system prompt, 20 gainer rows, JSON schema)
+        OLL-->>L1: 10 gainers: symbol, bias, score, analysis
+    and Losers request
+        L1->>OLL: POST /api/chat (system prompt, 20 loser rows, JSON schema)
+        OLL-->>L1: 10 losers: symbol, bias, score, analysis
+    end
+    L1-->>SVC: Selections
+    SVC->>SVC: Drop unknown or repeated symbols<br/>sort by score, rank 1..20, add warnings
+    SVC-->>API: LevelOneRun(stocks, warnings, model, counts)
+
+    API->>DB: Save run to history (PRE_OPEN_SCALP_LEVEL_ONE)
+    DB-->>API: runId
+    API-->>UI: { runId, run }
+    UI-->>User: Level 1 table: rank, stock, prices, change,<br/>volume, band, bias, score, analysis

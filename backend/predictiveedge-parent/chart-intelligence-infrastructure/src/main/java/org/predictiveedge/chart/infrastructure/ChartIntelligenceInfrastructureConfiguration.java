@@ -25,12 +25,11 @@ import org.predictiveedge.chart.application.PreOpenCsvAnalysisService;
 import org.predictiveedge.chart.application.PreOpenCandidateConfirmationService;
 import org.predictiveedge.chart.application.IntradayListRecorder;
 import org.predictiveedge.chart.application.ScreenerRunRecorder;
+import org.predictiveedge.chart.application.IntradayQuoteSource;
 import org.predictiveedge.chart.application.StageOneActivityStore;
-import org.predictiveedge.chart.application.Nifty500Universe;
 import org.predictiveedge.chart.application.PreOpenIntradayAnalysisService;
 import org.predictiveedge.chart.application.PreOpenLevelOnePort;
 import org.predictiveedge.chart.application.PreOpenLevelTwoPort;
-import org.predictiveedge.chart.application.PreOpenQuoteSource;
 import org.predictiveedge.chart.application.PreOpenScalpService;
 import org.predictiveedge.chart.domain.MarketScreenCandidateRanker;
 import org.predictiveedge.chart.domain.MarketScreenTechnicalAnalyzer;
@@ -278,12 +277,12 @@ public class ChartIntelligenceInfrastructureConfiguration {
     }
 
     @Bean
-    PreOpenScalpService preOpenScalpService(Nifty500Universe universe, ObjectProvider<PreOpenQuoteSource> quotes,
+    PreOpenScalpService preOpenScalpService(StageOneActivityStore store, ObjectProvider<IntradayQuoteSource> quotes,
             FyersIntradayApprovals approvals, NsePriceBandChanges bands, NsePriceBandList bandList,
             PreOpenLevelOnePort levelOne, PreOpenLevelTwoPort levelTwo, LiveMarketDataInstrumentResolver instruments,
             HistoricalMarketDataProvider history) {
-        return new PreOpenScalpService(universe, quotes::getIfAvailable, approvals, bands, bandList, levelOne, levelTwo,
-                instruments, history, Clock.systemUTC());
+        return new PreOpenScalpService(store::latestPreOpenRows, approvals, bands, bandList, levelOne, levelTwo,
+                instruments, history, quotes::getIfAvailable, Clock.systemUTC());
     }
 
     @Bean

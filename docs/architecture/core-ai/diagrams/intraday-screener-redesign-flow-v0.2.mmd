@@ -1,0 +1,84 @@
+%% Intraday Screener redesign (proposal, not implemented).
+%% Level 1 ranks from the user's uploaded NSE pre-open CSV, not from live FYERS quotes.
+%% Items marked "to confirm" are open decisions listed with the proposal.
+flowchart TB
+    START(["User picks Broker, Universe, Date<br/>and clicks Get the Pre-open Qualified Stocks"])
+
+    subgraph INPUT["1. Inputs and checks"]
+        BROKER["Broker: FYERS (ZERODHA on hold)"]
+        UNIV["Universe: 50 or 100<br/>= total stocks, half gainers, half losers"]
+        DATE["Date (default today, IST)"]
+        CSV{"Pre-open CSV uploaded<br/>for this date?"}
+        NOCSV["Stop: upload the NSE pre-open CSV<br/>for this date first"]
+        APPR{"Approved intraday list uploaded<br/>for this broker, on or before date?"}
+        NOAPPR["Stop: upload the broker's<br/>approved intraday list first"]
+        BROKER --> UNIV --> DATE --> CSV
+        CSV -- No --> NOCSV
+        CSV -- Yes --> APPR
+        APPR -- No --> NOAPPR
+    end
+    START --> BROKER
+
+    subgraph FILTER["2. Filter and shortlist (code, no AI)"]
+        ROWS["Read latest PRE_OPEN run for the date<br/>(all valid CSV rows)"]
+        KEEP["Keep only symbols in the<br/>broker's approved intraday list"]
+        PCT["Use %CHANGE from the CSV as is<br/>(rows with blank %CHANGE are left out)"]
+        SPLIT["Top N/2 gainers + top N/2 losers<br/>by % change (e.g. 50 -> 25 + 25)"]
+        ROWS --> KEEP --> PCT --> SPLIT
+    end
+    APPR -- Yes --> ROWS
+
+    subgraph EVID1["3. Level 1 evidence per stock"]
+        PREOPEN["Pre-open CSV columns: prev close, IEP, final price,<br/>volume, value, bid/ask qty, imbalance, 52-week high/low, band"]
+        HIST["Previous session 5-min candles<br/>from selected broker's history API (parallel, rate-limited)"]
+        SUMM["Code summarises candles per stock:<br/>OHLC, VWAP, close vs VWAP, 9:15-9:45 range,<br/>last-hour trend, avg 5-min range, volume"]
+        HIST --> SUMM
+    end
+    SPLIT --> PREOPEN
+    SPLIT --> HIST
+
+    subgraph L1["4. Level 1 AI: Ollama qwen3:8b, 2 requests in parallel"]
+        GREQ["Gainers request<br/>N/2 stocks: pre-open + candle summary"]
+        LREQ["Losers request<br/>N/2 stocks: pre-open + candle summary"]
+        RANK["Ollama picks its top 10 of each side<br/>(e.g. 10 of 25): bias, score, analysis"]
+        SAVE1["Save both shortlists + inputs + Ollama answers<br/>(PRE_OPEN_SCALP_LEVEL_ONE)"]
+        TOP["Top 10 gainers + top 10 losers<br/>ranked by Ollama score = 20 stocks"]
+        GREQ --> RANK
+        LREQ --> RANK
+        RANK --> SAVE1 --> TOP
+    end
+    PREOPEN --> GREQ
+    PREOPEN --> LREQ
+    SUMM --> GREQ
+    SUMM --> LREQ
+
+    SHOW1["UI card: Pre-open qualified stocks<br/>shows these 20"]
+    TOP --> SHOW1
+
+    subgraph EVID2["5. Level 2 evidence per stock (20 stocks), starts right after Level 1, never waits"]
+        PRE2["Pre-open CSV details"]
+        H3["Last 3 trading sessions 5-min candles<br/>(broker history API)"]
+        OPEN{"Time when this stock's<br/>request is built (IST)?"}
+        NONE["Before 9:16 today, or a past date:<br/>send pre-open + 3 sessions only"]
+        M1["9:16 to 9:17: add today's completed<br/>1-min candles from 9:15 + live quote"]
+        M3["9:18 or later: add today's completed<br/>3-min candles from 9:15 + live quote"]
+        PRE2 --> H3 --> OPEN
+        OPEN --> NONE
+        OPEN --> M1
+        OPEN --> M3
+    end
+    TOP --> PRE2
+
+    subgraph L2["6. Level 2 AI: Haiku 5.5 via OpenRouter"]
+        PLAN["One request per stock, 4 at a time,<br/>each plan shown as soon as ready:<br/>direction, entry, stop, target, conviction, trigger, risk"]
+        CHECK["Code validates prices,<br/>circuit room, Level 1 conflict"]
+        SAVE2["Save all 20 Level 2 plans<br/>(PRE_OPEN_SCALP_LEVEL_TWO)"]
+        PICK["Top 10 plans: plans with a trade first,<br/>then by conviction"]
+        PLAN --> CHECK --> SAVE2 --> PICK
+    end
+    NONE --> PLAN
+    M1 --> PLAN
+    M3 --> PLAN
+
+    SHOW2["UI card: Scalping plans<br/>shows the top 10"]
+    PICK --> SHOW2

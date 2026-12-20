@@ -1,0 +1,80 @@
+%% Intraday Screener redesign (proposal, not implemented): sequence.
+%% Level 1 ranks from the uploaded NSE pre-open CSV; Level 2 plans from candles + live broker data.
+sequenceDiagram
+    autonumber
+    actor User
+    participant UI as Web UI<br/>Intraday Screener
+    participant API as Pre-open scalp API
+    participant SVC as PreOpenScalpService
+    participant DB as PostgreSQL<br/>(pre-open CSV runs, approved lists, history)
+    participant BRK as Broker API<br/>(FYERS or ZERODHA)
+    participant OLL as Ollama qwen3:8b<br/>(2 slots)
+    participant HAI as Haiku 5.5<br/>(OpenRouter)
+
+    User->>UI: Choose Broker (FYERS), Universe N (50 or 100), Date
+    User->>UI: Click "Get the Pre-open Qualified Stocks"
+    UI->>API: POST /pre-open-scalps {broker, universe N, date}
+    API->>SVC: runLevelOne(user, broker, N, date)
+
+    SVC->>DB: Latest PRE_OPEN CSV run for date
+    alt No pre-open CSV for date
+        DB-->>SVC: none
+        SVC-->>UI: Error: upload pre-open CSV for date
+    end
+    DB-->>SVC: All valid pre-open rows
+    SVC->>DB: Approved intraday list for broker, on or before date
+    alt No approved list for broker
+        DB-->>SVC: none
+        SVC-->>UI: Error: upload broker's approved list
+    end
+    DB-->>SVC: Approved symbols
+    SVC->>SVC: Keep approved rows, use CSV %CHANGE<br/>(skip blank), top N/2 gainers + top N/2 losers
+
+    par Previous-session candles (rate-limited, a few at a time)
+        loop Each of the N shortlisted stocks
+            SVC->>BRK: 5-min history, previous session
+            BRK-->>SVC: 5-min candles
+        end
+    end
+    SVC->>SVC: Summarise candles per stock<br/>(OHLC, VWAP, ranges, last-hour trend, volume)
+
+    par Gainers request
+        SVC->>OLL: N/2 gainers: pre-open details + candle summary
+        OLL-->>SVC: its top 10 gainers: bias, score, analysis
+    and Losers request
+        SVC->>OLL: N/2 losers: pre-open details + candle summary
+        OLL-->>SVC: its top 10 losers: bias, score, analysis
+    end
+    SVC->>DB: Save both lists, inputs and Ollama answers (Level 1 run)
+    DB-->>SVC: runId
+    SVC->>SVC: Top 10 gainers + top 10 losers by score
+    SVC-->>API: Level 1 run (20 stocks)
+    API-->>UI: { runId, 20 stocks }
+    UI-->>User: Card "Pre-open qualified stocks" (20)
+
+    Note over UI,SVC: Level 2 starts automatically right after Level 1.<br/>It never waits for the market to open.
+    par 4 stocks at a time, each its own request
+        loop Each of the 20 stocks
+            UI->>API: POST /pre-open-scalps/{runId}/level-two {symbol}
+            API->>SVC: runLevelTwo(run, symbol)
+            SVC->>BRK: 5-min history, last 3 sessions
+            BRK-->>SVC: 5-min candles
+            alt Past date, or built before 9:16 today
+                SVC->>SVC: No live data; use pre-open + 3 sessions only
+            else Built 9:16 to 9:17
+                SVC->>BRK: Live quote + today's completed 1-min candles from 9:15
+                BRK-->>SVC: Live quote, 1-min candles
+            else Built 9:18 or later
+                SVC->>BRK: Live quote + today's completed 3-min candles from 9:15
+                BRK-->>SVC: Live quote, 3-min candles
+            end
+            SVC->>HAI: One stock: pre-open details, 3-session candles,<br/>Level 1 view, plus live quote and today's candles when available
+            HAI-->>SVC: Scalp plan (direction, entry, stop, target, conviction, trigger, risk)
+            SVC->>SVC: Validate prices, circuit room, Level 1 conflict
+            SVC->>DB: Save Level 2 plan
+            SVC-->>API: Plan for this stock
+            API-->>UI: Plan (shown as soon as it is ready)
+        end
+    end
+    UI->>UI: When all 20 are done, show the top 10:<br/>plans with a trade first, then by conviction
+    UI-->>User: Card "Scalping plans" (top 10; all 20 saved)

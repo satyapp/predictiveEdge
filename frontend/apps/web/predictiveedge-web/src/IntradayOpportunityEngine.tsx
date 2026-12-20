@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { AuthSession } from './auth';
 import { FyersConnectionStatus, loadFyersConnection } from './fyers';
 import {
-  loadLatestPreOpenScan, loadPriceBandList, loadPriceBandReport, PreOpenLevelOneRun, PreOpenLevelTwoResult,
-  PriceBandChange, PriceBandListSummary, PriceBandReport, LEVEL_TWO_PARALLEL_REQUESTS, runInParallel, runPreOpenLevelOne, runPreOpenLevelTwo,
-  ScalpDirection, withResult,
+  loadLatestPreOpenScan, loadPriceBandList, loadPriceBandReport, planEvidence, PreOpenLevelOneRun, PreOpenLevelTwoResult,
+  PriceBandChange, PriceBandListSummary, PriceBandReport, LEVEL_TWO_PARALLEL_REQUESTS, rankPlans, runInParallel, runPreOpenLevelOne, runPreOpenLevelTwo,
+  ScalpDirection, ScreenerBroker, TOP_PLANS, Universe, UNIVERSES, withResult,
 } from './preOpenScalp';
 import './intraday-opportunity-engine.css';
 
@@ -40,8 +40,12 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   const [selected, setSelected] = useState<string[]>([]);
   const [running, setRunning] = useState<'LEVEL_ONE' | 'LEVEL_TWO'>();
   const [notice, setNotice] = useState('');
-  /** The scan always uses today's bands. They are uploaded in Stock Search. */
-  const [bandDate] = useState(todayIst);
+  const [broker, setBroker] = useState<ScreenerBroker>('FYERS');
+  const [universe, setUniverse] = useState<Universe>(50);
+  /** The date of the pre-open file to screen. Its price bands are used too; both are uploaded in Stock Search. */
+  const [tradingDate, setTradingDate] = useState(todayIst);
+  const [showAllPlans, setShowAllPlans] = useState(false);
+  const bandDate = tradingDate;
   const [bandReport, setBandReport] = useState<PriceBandReport | null>();
   const [bandList, setBandList] = useState<PriceBandListSummary | null>();
   const open = useRef(true);
@@ -64,15 +68,20 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     }
   }, [session.accessToken]);
 
+  /** Shows the newest saved results of the chosen date. The date cannot change while a run is in progress. */
   useEffect(() => {
-    void loadLatestPreOpenScan(session.accessToken).then((saved) => {
-      if (!open.current || restored.current || !saved) return;
+    let current = true;
+    restored.current = false;
+    setLevelOne(undefined); setResults([]); setFailures([]); setSelected([]); setShowAllPlans(false);
+    void loadLatestPreOpenScan(session.accessToken, tradingDate).then((saved) => {
+      if (!current || !open.current || restored.current || !saved) return;
       restored.current = true;
       setLevelOne({ runId: saved.runId, run: saved.run }); setResults(saved.plans);
     }).catch((failure) => {
-      if (open.current && !restored.current) setNotice(`Today’s saved results could not be loaded. ${message(failure, '')}`);
+      if (current && open.current && !restored.current) setNotice(`The saved results of ${tradingDate} could not be loaded. ${message(failure, '')}`);
     });
-  }, [session.accessToken]);
+    return () => { current = false; };
+  }, [session.accessToken, tradingDate]);
 
   useEffect(() => {
     let current = true;
@@ -84,41 +93,58 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     return () => { current = false; };
   }, [session.accessToken, bandDate]);
 
-  /** The previous ranking stays until the new one is ready. Level 2 plans stay until new ones replace them. */
+  /**
+   * Runs Level 1 on the chosen date's pre-open file, then Level 2 on every stock it returns, without waiting for the
+   * market to open. The previous ranking stays until the new one is ready. Level 2 plans stay until new ones replace them.
+   */
   async function scan() {
-    if (!fyers?.connected) return setNotice('Connect FYERS in Settings before you run the pre-open scan.');
-    if (!fyers.accountId) return setNotice('Reconnect FYERS in Settings because its account identity is unavailable.');
+    if (broker !== 'FYERS') return setNotice('Zerodha is not available yet. Choose FYERS.');
+    if (!fyers?.connected) return setNotice('Connect FYERS in Settings before you run the screener.');
+    const accountId = fyers.accountId;
+    if (!accountId) return setNotice('Reconnect FYERS in Settings because its account identity is unavailable.');
     restored.current = true;
     setNotice(''); setRunning('LEVEL_ONE');
+    let next: { runId: string; run: PreOpenLevelOneRun };
     try {
-      const next = await runPreOpenLevelOne(session.accessToken);
-      setLevelOne(next); setFailures([]); setSelected([]);
-    } catch (failure) { setNotice(message(failure, 'The pre-open scan failed.')); }
-    finally { setRunning(undefined); }
+      next = await runPreOpenLevelOne(session.accessToken, { broker, brokerAccountId: accountId, universe, tradingDate });
+    } catch (failure) {
+      setNotice(message(failure, 'The pre-open scan failed.'));
+      setRunning(undefined);
+      return;
+    }
+    if (!open.current) return;
+    setLevelOne(next); setFailures([]); setSelected([]); setShowAllPlans(false);
+    await planScalps(next, next.run.stocks.map((stock) => stock.mover.symbol), accountId);
   }
 
   /**
    * Level 2 plans several stocks at a time, started in Level 1 order; each request still holds one stock. A stock that
-   * fails stays selected.
+   * fails is selected, so it can be run again.
    */
-  async function planScalps() {
-    const accountId = fyers?.accountId;
-    if (!levelOne || !accountId || selected.length === 0) return;
-    const symbols = levelOne.run.stocks.map((stock) => stock.mover.symbol).filter((symbol) => selected.includes(symbol));
+  async function planScalps(run: { runId: string; run: PreOpenLevelOneRun }, symbols: string[], accountId: string) {
+    if (symbols.length === 0) { setRunning(undefined); return; }
     setFailures([]); setQueue(symbols); setRunning('LEVEL_TWO');
     await runInParallel(symbols, LEVEL_TWO_PARALLEL_REQUESTS,
-      (symbol) => runPreOpenLevelTwo(session.accessToken, levelOne.runId, accountId, symbol),
+      (symbol) => runPreOpenLevelTwo(session.accessToken, run.runId, accountId, symbol),
       (symbol, result) => {
         // Results arrive out of order, so remove this stock rather than the first one in the queue.
         setQueue((current) => current.filter((value) => value !== symbol));
         if (result.status === 'rejected') {
           setFailures((current) => [...current, { symbol, reason: message(result.reason, 'Level 2 analysis failed.') }]);
+          setSelected((current) => current.includes(symbol) ? current : [...current, symbol]);
           return;
         }
         setResults((current) => withResult(current, result.value));
         setSelected((current) => current.filter((value) => value !== symbol));
       }, () => open.current);
     if (open.current) setRunning(undefined);
+  }
+
+  function planSelected() {
+    const accountId = fyers?.accountId;
+    if (!levelOne || !accountId || selected.length === 0) return;
+    void planScalps(levelOne, levelOne.run.stocks.map((stock) => stock.mover.symbol)
+      .filter((symbol) => selected.includes(symbol)), accountId);
   }
 
   const toggle = (symbol: string) => setSelected((current) => current.includes(symbol)
@@ -130,25 +156,32 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   const otherSeries = (bandReport?.changes.length ?? 0) - intradayBands.length;
   const run = levelOne?.run;
   const allSelected = run !== undefined && selected.length === run.stocks.length;
-  const scalps = results.map((result) => result.run).sort((left, right) => left.plan.levelOneRank - right.plan.levelOneRank);
+  const runs = results.map((result) => result.run);
+  const scalps = rankPlans(runs.map((scalp) => scalp.plan))
+    .map((plan) => runs.find((scalp) => scalp.plan.symbol === plan.symbol)!);
+  const shownScalps = showAllPlans ? scalps : scalps.slice(0, TOP_PLANS);
   const trades = scalps.filter(({ plan }) => plan.decision !== 'NO_TRADE').length;
   const latest = scalps.reduce<typeof scalps[number] | undefined>((last, scalp) =>
     last && last.generatedAt >= scalp.generatedAt ? last : scalp, undefined);
   const fromEarlierScan = results.some((result) => result.levelOneRunId !== levelOne?.runId);
 
   return <section className="intraday-engine">
-    <div className="intraday-title"><div><p className="eyebrow">NIFTY 500 · PRE-OPEN RESEARCH</p><h2>Intraday Screener</h2><p>Find the top pre-open gainers and losers, then plan scalps for the first 30 minutes of trading.</p></div><span>RESEARCH · NO AUTO-EXECUTION</span></div>
+    <div className="intraday-title"><div><p className="eyebrow">NSE PRE-OPEN FILE · RESEARCH</p><h2>Intraday Screener</h2><p>Find the best pre-open gainers and losers among your broker’s approved intraday stocks, then plan scalps for the first 30 minutes of trading.</p></div><span>RESEARCH · NO AUTO-EXECUTION</span></div>
 
     {notice && <p className="engine-note" role="status">{notice}</p>}
 
     <section className="category-workspace">
-      <div className="section-heading"><div><p className="eyebrow">STEP 1 · PRE-OPEN SCAN</p><h3>Explore by setup</h3><p>Run it between 9:08 and 9:15 AM IST, when the pre-open prices are final.</p></div><span>TOP 20</span></div>
+      <div className="section-heading"><div><p className="eyebrow">STEP 1 · PRE-OPEN SCAN</p><h3>Explore by setup</h3><p>Upload the date’s NSE pre-open market file and your FYERS-approved intraday list in Stock Search first. Level 2 starts as soon as Level 1 finishes. Before 9:16 AM IST it plans from the pre-open file and the last three sessions; after that it adds today’s completed candles.</p></div><span>TOP 20</span></div>
       <div className="screener-controls">
-        <label>Universe<select disabled><option>Nifty 500 · NSE EQ</option></select></label>
-        <label>Timeframe<select disabled><option>5 minutes</option></select></label>
-        <label>Recommendations<select disabled><option>Top 20 gainers and losers</option></select></label>
+        <label>Broker<select value={broker} disabled={Boolean(running)} onChange={(event) => setBroker(event.target.value as ScreenerBroker)}>
+          <option value="FYERS">FYERS</option><option value="ZERODHA" disabled>Zerodha · coming soon</option></select></label>
+        <label>Universe<select value={universe} disabled={Boolean(running)} onChange={(event) => setUniverse(Number(event.target.value) as Universe)}>
+          {UNIVERSES.map((size) => <option key={size} value={size}>{size} stocks · {size / 2} gainers + {size / 2} losers</option>)}</select></label>
+        <label>Date<input type="date" value={tradingDate} max={todayIst()} disabled={Boolean(running)}
+          onChange={(event) => { if (event.target.value) setTradingDate(event.target.value); }} /></label>
         <button className="start-engine" type="button" disabled={Boolean(running)} onClick={() => void scan()}>{
-          running === 'LEVEL_ONE' ? 'Running Level 1…' : fyers?.connected ? '⌕ Get the Pre-open Qualified Stocks' : 'Connect FYERS in Settings to get stocks'}</button>
+          running === 'LEVEL_ONE' ? 'Running Level 1…' : running === 'LEVEL_TWO' ? 'Running Level 2…'
+            : fyers?.connected ? '⌕ Get the Pre-open Qualified Stocks' : 'Connect FYERS in Settings to get stocks'}</button>
       </div>
       <div className="band-upload">
         <div><b>NSE price bands for today</b><p>The scan uses NSE’s complete band list for every stock’s circuit limits, and the band change report to add EQ stocks whose band was widened. Upload them in Stock Search as File types Security List and Price Band Change. A band is never a buy or sell signal.</p></div>
@@ -169,8 +202,8 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
 
     <section className="qualified-panel" aria-busy={running === 'LEVEL_ONE'}>
       <div className="section-heading"><div><p className="eyebrow">STEP 2 · LEVEL 1 ANALYSIS</p><h3>Pre-open qualified stocks</h3><p>{run
-        ? `${run.pricedStocks} of ${run.universeStocks} stocks priced at ${istTime(run.pricedAt)} IST on ${run.tradingDate}. ${run.model}`
-        : 'The Ollama agent selects and ranks 20 stocks from the largest pre-open gainers and losers.'}</p></div><span>OLLAMA</span></div>
+        ? `${run.pricedStocks} of ${run.universeStocks} approved stocks moved in the pre-open file uploaded at ${istTime(run.pricedAt)} IST for ${run.tradingDate}${run.universe ? `. Compared the largest ${run.universe / 2} gainers and ${run.universe / 2} losers` : ''}. ${run.model}`
+        : 'The Ollama agent picks the best 10 gainers and 10 losers from the largest movers in the pre-open file.'}</p></div><span>OLLAMA</span></div>
       {run && running === 'LEVEL_ONE' && <p className="level-two-queue" role="status"><b>Level 1 is ranking the stocks</b><span>The previous results stay here until it finishes.</span></p>}
       {run?.warnings.map((warning) => <p className="engine-note" key={warning}>{warning}</p>)}
       {!run ? <div className="screener-empty"><i>◎</i><div><b>{running === 'LEVEL_ONE' ? 'Level 1 is ranking the stocks' : 'No pre-open stocks yet'}</b><p>{running === 'LEVEL_ONE'
@@ -188,23 +221,23 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
             <td><Direction value={bias} /></td><td><b>{score}</b></td><td className="analysis">{analysis}</td>
           </tr>)}</tbody>
         </table></div>}
-      {run && <div className="level-two-action"><p>{selected.length === 0 ? 'Select the stocks you want to send to Level 2.'
+      {run && <div className="level-two-action"><p>{selected.length === 0 ? 'Level 2 plans every stock automatically. Select stocks here to plan them again.'
         : `${selected.length} of ${run.stocks.length} stocks selected`}</p>
-        <button className="start-engine" type="button" disabled={Boolean(running) || selected.length === 0} onClick={() => void planScalps()}>{
-          running === 'LEVEL_TWO' ? 'Running Level 2…' : 'Run Level 2 analysis'}</button></div>}
+        <button className="start-engine" type="button" disabled={Boolean(running) || selected.length === 0} onClick={planSelected}>{
+          running === 'LEVEL_TWO' ? 'Running Level 2…' : 'Run Level 2 again for selected'}</button></div>}
     </section>
 
     <section className="consolidated-panel" aria-busy={running === 'LEVEL_TWO'}>
       <div className="section-heading"><div><p className="eyebrow">STEP 3 · LEVEL 2 ANALYSIS</p><h3>Scalping plans · 9:15 to 9:45 AM</h3><p>{latest
-        ? `${trades} of ${scalps.length} stocks have a trade plan. Last result at ${istTime(latest.generatedAt)} IST. ${latest.model}`
-        : 'The Haiku 5.5 agent plans each scalp from the previous day’s five-minute candles and recent daily prices.'}</p></div><span>HAIKU 5.5</span></div>
+        ? `${trades} of ${scalps.length} stocks have a trade plan. Showing ${showAllPlans ? 'all' : `the top ${Math.min(TOP_PLANS, scalps.length)}`}: trades first, then by conviction. Last result at ${istTime(latest.generatedAt)} IST. ${latest.model}`
+        : 'The Haiku 5.5 agent plans each scalp from the pre-open file and the last three sessions of five-minute candles, plus today’s completed candles once the market is open.'}</p></div><span>HAIKU 5.5</span></div>
       {queue.length > 0 && <p className="level-two-queue" role="status"><b>Analysing {queue.slice(0, LEVEL_TWO_PARALLEL_REQUESTS).join(', ')}</b>{queue.length > LEVEL_TWO_PARALLEL_REQUESTS && <span>Waiting: {queue.slice(LEVEL_TWO_PARALLEL_REQUESTS).join(', ')}</span>}</p>}
-      {failures.length > 0 && <div className="engine-note"><p>No plan for these stocks. They stay selected, so you can run Level 2 again.</p>
+      {failures.length > 0 && <div className="engine-note"><p>No plan for these stocks. They are selected in the Level 1 list, so you can run Level 2 again.</p>
         <ul>{failures.map((failure) => <li key={failure.symbol}><b>{failure.symbol}</b> {failure.reason}</li>)}</ul></div>}
       {fromEarlierScan && <p className="engine-note">These plans and their ranks are from an earlier scan today. They stay here until you run Level 2 on the new ranking.</p>}
       {scalps.length === 0 ? <div className="screener-empty"><i>◎</i><div><b>No scalping plans yet</b><p>{running === 'LEVEL_TWO'
-        ? 'Each plan appears here as soon as it is ready.' : 'Select stocks in the Level 1 ranking, then run Level 2 analysis.'}</p></div></div>
-        : <div className="scalp-list">{scalps.map(({ plan, windowStart, windowEnd }) => <article key={plan.symbol} className={plan.decision === 'NO_TRADE' ? 'no-trade' : plan.circuitRisk ? 'circuit-risk' : ''}>
+        ? 'Each plan appears here as soon as it is ready.' : 'Level 2 runs automatically after Level 1.'}</p></div></div>
+        : <div className="scalp-list">{shownScalps.map(({ plan, windowStart, windowEnd }) => <article key={plan.symbol} className={plan.decision === 'NO_TRADE' ? 'no-trade' : plan.circuitRisk ? 'circuit-risk' : ''}>
           <header><span>#{plan.levelOneRank}</span><h4>{plan.symbol}</h4><Direction value={plan.decision} /><small>{plan.conviction.toLowerCase()} conviction</small></header>
           {plan.circuitRisk && <div className="circuit-risk-alert" role="alert"><b>⚠ Circuit risk · {plan.circuitRisk.side === 'UPPER' ? 'upper' : 'lower'} circuit {rupees(plan.circuitRisk.limit)}</b>
             <p>{plan.circuitRisk.warning}</p></div>}
@@ -213,8 +246,10 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
           {plan.decision !== 'NO_TRADE' && <dl className="scalp-prices"><div><dt>Entry</dt><dd>{rupees(plan.entry)}</dd></div><div><dt>Stop</dt><dd>{rupees(plan.stopLoss)}</dd></div><div><dt>Target</dt><dd>{rupees(plan.target)}</dd></div><div><dt>Reward : risk</dt><dd>{plan.riskReward?.toFixed(2)}</dd></div></dl>}
           {plan.circuitLimits && <p className="circuit-limits">Circuit limits {rupees(plan.circuitLimits.lower)} to {rupees(plan.circuitLimits.upper)} · {plan.circuitLimits.bandPercent}% band</p>}
           <dl><dt>Trigger</dt><dd>{plan.trigger}</dd><dt>Why</dt><dd>{plan.rationale}</dd><dt>Risk</dt><dd>{plan.risk}</dd></dl>
-          <small>Planned for {windowStart} to {windowEnd} IST from {plan.previousSessionCandles} candles of {plan.previousSession}</small>
+          <small>Planned for {windowStart} to {windowEnd} IST from {planEvidence(plan)}</small>
         </article>)}</div>}
+      {scalps.length > TOP_PLANS && <button className="show-all-plans" type="button" onClick={() => setShowAllPlans((value) => !value)}>{
+        showAllPlans ? `Show the top ${TOP_PLANS} only` : `Show all ${scalps.length} plans`}</button>}
     </section>
 
     <div className="freshness-rule">ⓘ These plans are AI research, not trading instructions. Scores and conviction are not probabilities of profit. Level 2 always picks a direction, so skip the trade if its trigger does not happen or its conviction is too low for you. Check the live price before you act, and close any scalp by 9:45 AM.</div>

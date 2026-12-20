@@ -5,10 +5,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
 import org.predictiveedge.chart.application.AnalysisRunHistoryStore.StoredAnalysisRun;
+import org.predictiveedge.chart.application.PreOpenScalp.Broker;
 import org.predictiveedge.chart.application.PreOpenScalp.LevelOneRun;
 import org.predictiveedge.chart.application.PreOpenScalp.LevelTwoRun;
 import org.predictiveedge.chart.application.PreOpenScalp.ScalpPlan;
@@ -23,12 +26,13 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Runs the Nifty 500 pre-open scan. Each level is saved in analysis history. A Level 2 request plans one stock of a
- * saved Level 1 run.
+ * Runs the Intraday Screener on the NSE pre-open file the user uploaded. Each level is saved in analysis history. A
+ * Level 2 request plans one stock of a saved Level 1 run.
  */
 @RestController
 @RequestMapping("/api/chart-intelligence/v1/pre-open-scalps")
@@ -36,7 +40,7 @@ public class PreOpenScalpController {
     static final String CATEGORY = "Pre-open Scalp";
     static final String LEVEL_ONE = "PRE_OPEN_SCALP_LEVEL_ONE";
     static final String LEVEL_TWO = "PRE_OPEN_SCALP_LEVEL_TWO";
-    private static final String SOURCE = "fyers-nifty-500-pre-open";
+    private static final String SOURCE = "nse-pre-open-file";
     private final PreOpenScalpService service;
     private final AnalysisRunRecorder history;
     private final ObjectMapper json;
@@ -48,18 +52,24 @@ public class PreOpenScalpController {
     }
 
     @PostMapping
-    public LevelOneResponse levelOne(@AuthenticationPrincipal AuthenticatedIdentity identity) {
-        LevelOneRun run = service.runLevelOne(identity.user().id());
+    public LevelOneResponse levelOne(@AuthenticationPrincipal AuthenticatedIdentity identity,
+            @Valid @RequestBody LevelOneRequest request) {
+        LevelOneRun run = service.runLevelOne(identity.user().id(), request.brokerAccountId(), request.broker(),
+                request.universe(), request.tradingDate());
         UUID runId = history.record(identity.user().id(), CATEGORY, LEVEL_ONE, SOURCE, serialize(run),
                 run.tradingDate(), run.stocks().size(), run.model(), run);
         return new LevelOneResponse(runId, run);
     }
 
-    /** Today's newest Level 1 run and newest Level 2 plans, or no content when the user has not run the scan today. */
+    /**
+     * The newest Level 1 run and newest Level 2 plans of a trading date, today when no date is given, or no content
+     * when the user has not run the screener for that date.
+     */
     @GetMapping("/latest")
-    public ResponseEntity<SavedScan> latest(@AuthenticationPrincipal AuthenticatedIdentity identity) {
+    public ResponseEntity<SavedScan> latest(@AuthenticationPrincipal AuthenticatedIdentity identity,
+            @RequestParam(name = "date", required = false) LocalDate date) {
         UUID userId = identity.user().id();
-        var today = service.tradingDate();
+        var today = date == null ? service.tradingDate() : date;
         return history.latest(userId, today, LEVEL_ONE).map(saved -> new SavedScan(saved.runId(),
                 read(saved.resultJson(), LevelOneRun.class),
                 latestPlans(history.all(userId, today, LEVEL_TWO))))
@@ -124,6 +134,9 @@ public class PreOpenScalpController {
             throw new IllegalStateException("Pre-open scan could not be persisted", failure);
         }
     }
+
+    public record LevelOneRequest(@NotNull Broker broker, @NotBlank String brokerAccountId, @NotNull Integer universe,
+            @NotNull LocalDate tradingDate) { }
 
     public record LevelTwoRequest(@NotBlank String brokerAccountId, @NotBlank String symbol) { }
 

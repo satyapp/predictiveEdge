@@ -44,8 +44,8 @@ class PreOpenScalpControllerTest {
     void levelTwoUsesTheLevelOneRunSavedForTheSameUser() {
         when(identity.user().id()).thenReturn(user);
         LevelOneRun levelOne = levelOne();
-        when(service.runLevelOne(user)).thenReturn(levelOne);
-        UUID runId = controller.levelOne(identity).runId();
+        when(service.runLevelOne(user, "account", PreOpenScalp.Broker.FYERS, 50, TODAY)).thenReturn(levelOne);
+        UUID runId = controller.levelOne(identity, new PreOpenScalpController.LevelOneRequest(PreOpenScalp.Broker.FYERS, "account", 50, TODAY)).runId();
         var saved = ArgumentCaptor.forClass(StoredAnalysisRun.class);
         verify(store).append(saved.capture());
         assertThat(saved.getValue().runId()).isEqualTo(runId);
@@ -66,7 +66,7 @@ class PreOpenScalpControllerTest {
         restoring(runId, saved(LEVEL_TWO, oneStock(runId, "TCS", 3)), saved(LEVEL_TWO, oneStock(runId, "INFY", 2)),
                 saved(LEVEL_TWO, oneStock(runId, "INFY", 1)));
 
-        var restored = controller.latest(identity).getBody();
+        var restored = controller.latest(identity, null).getBody();
 
         assertThat(restored.runId()).isEqualTo(runId);
         assertThat(restored.run()).isEqualTo(levelOne());
@@ -81,7 +81,7 @@ class PreOpenScalpControllerTest {
                         "windowStart", "09:15", "windowEnd", "09:45", "failures", List.of(),
                         "plans", List.of(plan("INFY", 1), plan("TCS", 1))))));
 
-        assertThat(controller.latest(identity).getBody().plans())
+        assertThat(controller.latest(identity, null).getBody().plans())
                 .containsExactly(oneStock(runId, "INFY", 2), oneStock(runId, "TCS", 1));
     }
 
@@ -93,7 +93,7 @@ class PreOpenScalpControllerTest {
         restoring(newest, saved(LEVEL_TWO, Map.of("levelOneRunId", newest, "run", Map.of("plans", List.of()))),
                 saved(LEVEL_TWO, oneStock(earlier, "INFY", 2)), saved(LEVEL_TWO, oneStock(oldest, "TCS", 1)));
 
-        var restored = controller.latest(identity).getBody();
+        var restored = controller.latest(identity, null).getBody();
 
         assertThat(restored.runId()).isEqualTo(newest);
         assertThat(restored.plans()).containsExactly(oneStock(earlier, "INFY", 2));
@@ -122,7 +122,16 @@ class PreOpenScalpControllerTest {
         when(identity.user().id()).thenReturn(user);
         when(service.tradingDate()).thenReturn(TODAY);
         when(store.findLatest(any(), any(), any())).thenReturn(Optional.empty());
-        assertThat(controller.latest(identity).getStatusCode().value()).isEqualTo(204);
+        assertThat(controller.latest(identity, null).getStatusCode().value()).isEqualTo(204);
+    }
+
+    @Test
+    void restoresTheScanOfTheChosenDate() {
+        when(identity.user().id()).thenReturn(user);
+        LocalDate past = TODAY.minusDays(3);
+        when(store.findLatest(user, past, LEVEL_ONE)).thenReturn(Optional.empty());
+        assertThat(controller.latest(identity, past).getStatusCode().value()).isEqualTo(204);
+        verify(store).findLatest(user, past, LEVEL_ONE);
     }
 
     private StoredAnalysisRun saved(String kind, Object result) throws Exception {

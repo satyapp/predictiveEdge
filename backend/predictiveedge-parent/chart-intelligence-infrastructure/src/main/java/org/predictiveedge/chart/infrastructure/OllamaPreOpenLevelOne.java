@@ -15,25 +15,42 @@ import java.util.concurrent.Future;
 import org.predictiveedge.chart.application.PreOpenLevelOnePort;
 import org.predictiveedge.chart.application.PreOpenScalp.Direction;
 import org.predictiveedge.chart.application.PreOpenScalp.Mover;
+import org.predictiveedge.chart.application.PreOpenScalp.PreviousSession;
 import org.predictiveedge.chart.application.PreOpenScalp.Selection;
+import org.predictiveedge.chart.domain.PreOpenAuctionDetail;
 
 /** Level 1 agent for the pre-open scan. It always uses the local Ollama model, whatever provider Level 1 uses elsewhere. */
 final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
-    /** The request needs about 5,000 tokens. A larger context only takes memory, which slows a local model down. */
+    /**
+     * A request holds one side of at most 50 stocks, about 60 tokens each, so it needs about 5,000 tokens. A larger
+     * context only takes memory, which slows a local model down.
+     */
     static final int MAXIMUM_CONTEXT_TOKENS = 8192;
     /** A local model without a GPU writes about ten tokens a second, so the answer has to stay short. */
     private static final int MAXIMUM_OUTPUT_TOKENS = 3072;
     private static final BigDecimal RUPEES_PER_LAKH = BigDecimal.valueOf(100_000);
     private static final String SYSTEM = """
-            You are PredictiveEdge's Level 1 pre-open analyst for NSE stocks. You receive the largest pre-open gainers
-            and losers of the Nifty 500. From each list select the strongest candidates for an intraday scalp between
-            9:15 and 9:45 AM IST, and leave out the weakest.
+            You are PredictiveEdge's Level 1 pre-open analyst for NSE stocks. You receive the largest gainers and
+            losers of today's NSE pre-open session among the stocks the user's broker allows for intraday trading.
+            From each list select the strongest candidates for an intraday scalp between 9:15 and 9:45 AM IST, and
+            leave out the weakest.
+
+            Each row is the stock's pre-open data and a summary of its previous session. percentChange is NSE's own
+            change from the previous close to the pre-open price. bidQty and askQty are the best buy and sell
+            quantities when the auction ended. The prev columns describe the previous session: its high, low and VWAP,
+            prev0915High and prev0915Low for 9:15 to 9:45 AM, prevLastHourPct for the move from 2:30 PM to the close,
+            and prevAvgRange for the average five-minute candle range. "na" means not available.
 
             Compare the rows with each other before you choose. The rows are sorted by size of move, which is not the
             order of quality:
             - A higher tradedValueLakh than the other rows is better. A very low tradedValueLakh is a reason to leave
               the stock out. When it is "na", compare the stocks on price only.
             - A gap between 1.5 and 6 percent is easier to trade than a gap above 8 percent, which often reverses.
+            - A gap that opens beyond the previous high (gainer) or low (loser), in the direction of a strong
+              prevLastHourPct, is a cleaner continuation. A gap that stops short of the previous high or low, or runs
+              against the previous last hour, more often fades. A pre-open price near week52High or week52Low meets
+              old supply or demand.
+            - A larger prevAvgRange relative to price leaves room for a 30-minute scalp.
             - priceBand is today's NSE price band revision as old->new percent, or "none" when it did not change.
               It is never a direction. A widened band lets the stock move further and slightly favours it over an
               otherwise equal stock. A narrowed band raises the risk of being stuck at a circuit and counts against
@@ -46,8 +63,8 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
             can be LONG when the gap looks stretched.
             score is setup strength from 0 to 100, not a probability. Use the full range and give different stocks
             different scores.
-            analysis is one sentence of at most 20 words. It must quote the stock's percentChange and, unless it is
-            "na", its tradedValueLakh, and say why the stock was chosen. Mention priceBand only when it is not "none".
+            analysis is one sentence of at most 25 words. It must quote the stock's percentChange and, unless it is
+            "na", its tradedValueLakh, and say why the stock was chosen, naming the previous-session level that matters. Mention priceBand only when it is not "none".
             Use only the supplied numbers. Never invent news, prices or levels. Use each symbol once.
             A request can hold only the gainers or only the losers. Then select from that list alone.
             """;
@@ -146,13 +163,32 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
         fields.putObject("score").put("type", "integer").put("minimum", 0).put("maximum", 100);
         item.putArray("required").add("symbol").add("analysis").add("bias").add("score");
 
-        prompt.append('\n').append(name.toUpperCase(java.util.Locale.ROOT))
-                .append("\nsymbol,previousClose,preOpenPrice,percentChange,tradedValueLakh,priceBand,band\n");
-        movers.forEach(mover -> prompt.append(String.join(",", mover.symbol(), mover.previousClose().toPlainString(),
-                mover.preOpenPrice().toPlainString(), mover.percentChange().toPlainString(), tradedValue(mover),
-                priceBand(mover), mover.bandPercent() == null ? "na" : mover.bandPercent().toPlainString()))
-                .append('\n'));
+        prompt.append('\n').append(name.toUpperCase(java.util.Locale.ROOT)).append('\n').append(String.join(",",
+                "symbol", "previousClose", "preOpenPrice", "percentChange", "tradedValueLakh", "bidQty", "askQty",
+                "week52High", "week52Low", "priceBand", "band", "prevHigh", "prevLow", "prevVwap", "prev0915High",
+                "prev0915Low", "prevLastHourPct", "prevAvgRange")).append('\n');
+        movers.forEach(mover -> {
+            PreOpenAuctionDetail auction = mover.auction();
+            PreviousSession previous = mover.previousSession();
+            prompt.append(String.join(",", mover.symbol(), value(mover.previousClose()),
+                    value(mover.preOpenPrice()), value(mover.percentChange()), tradedValue(mover),
+                    auction == null ? "na" : value(auction.bestBidQuantity()),
+                    auction == null ? "na" : value(auction.bestAskQuantity()),
+                    auction == null ? "na" : value(auction.week52High()),
+                    auction == null ? "na" : value(auction.week52Low()),
+                    priceBand(mover), value(mover.bandPercent()),
+                    previous == null ? "na" : value(previous.high()), previous == null ? "na" : value(previous.low()),
+                    previous == null ? "na" : value(previous.vwap()),
+                    previous == null ? "na" : value(previous.firstThirtyHigh()),
+                    previous == null ? "na" : value(previous.firstThirtyLow()),
+                    previous == null ? "na" : value(previous.lastHourChangePercent()),
+                    previous == null ? "na" : value(previous.averageFiveMinuteRange()))).append('\n');
+        });
     }
+
+    private static String value(BigDecimal value) { return value == null ? "na" : value.stripTrailingZeros().toPlainString(); }
+
+    private static String value(Long value) { return value == null ? "na" : value.toString(); }
 
     private static String priceBand(Mover mover) {
         var band = mover.priceBand();

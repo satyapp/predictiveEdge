@@ -16,6 +16,7 @@ import org.predictiveedge.chart.application.PreOpenScalp.PlanDraft;
 import org.predictiveedge.chart.application.PreOpenScalp.SelectedStock;
 import org.predictiveedge.chart.application.PreOpenScalp.SessionSummary;
 import org.predictiveedge.chart.application.PreOpenScalp.StockContext;
+import org.predictiveedge.chart.application.PreOpenScalp.TodayData;
 
 /** Level 2 agent for the pre-open scan. It runs Claude Haiku 5.5 through OpenRouter unless another model is configured. */
 final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
@@ -24,11 +25,14 @@ final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
             You are PredictiveEdge's Level 2 scalping analyst for NSE cash equities. Conclude with exactly one scalping
             plan for the supplied stock, entered and exited between 9:15 and 9:45 AM IST on the trading date.
 
-            You get today's pre-open price and auction data, the Level 1 view, a summary and every regular five-minute
-            candle of the previous session, and summaries of earlier sessions with the newest first. Candles are arrays
-            of [start time IST, open, high, low, close, volume]. A null value is not available. This is all the evidence
-            there will be, and it is enough to decide. Do not ask for more data, postpone the decision or describe
-            alternative scenarios.
+            You get today's pre-open price and auction data from the NSE pre-open file, the Level 1 view, and a summary
+            and every regular five-minute candle of the last three sessions: previous_session, then earlier_sessions
+            with the newest first. When the market had already opened when this request was built, "today" holds the
+            live quote and today's completed one- or three-minute candles from 9:15 AM; without "today" the market has
+            not opened yet, and you plan from the pre-open data and the three sessions. Candles are arrays of
+            [start time IST, open, high, low, close, volume]. A null value is not available. This is all the evidence
+            there will be, and it is enough to decide. Do not ask for more data, wait for the open, postpone the
+            decision or describe alternative scenarios.
 
             Decide in this order:
             1. Find the nearest support and resistance around the pre-open price from the previous high, low, close,
@@ -38,7 +42,9 @@ final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
                The Level 1 view comes from the pre-open prices alone, so judge for yourself and do not follow it when
                the candles say otherwise. When the evidence is mixed, choose the better supported side
                and set conviction to LOW.
-            3. Set one entry at the price that confirms that direction, within 5 percent of the pre-open price.
+            3. Set one entry at the price that confirms that direction, within 5 percent of the pre-open price, or of
+               today.quote.last_price when "today" is present. With "today", judge whether the open held or reversed
+               the gap, plan from where the price is now, and never set an entry the price has already left behind.
             4. Set the stop just beyond the level that would prove the plan wrong, and the target at a level the stock
                can reach in 30 minutes. Use the average five-minute range and the previous 9:15 to 9:45 range as a
                guide. Place the entry so that the target is farther from it than the stop.
@@ -100,6 +106,13 @@ final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
                 .put("price", mover.preOpenPrice()).put("percent_change", mover.percentChange())
                 .put("auction_volume", mover.auctionVolume()).put("bid", mover.bid()).put("ask", mover.ask());
         ObjectNode preOpen = (ObjectNode) row.get("pre_open");
+        var auction = mover.auction();
+        if (auction != null) preOpen.put("indicative_equilibrium_price", auction.indicativeEquilibriumPrice())
+                .put("traded_value", auction.tradedValue())
+                .put("best_bid_quantity", auction.bestBidQuantity()).put("best_ask_quantity", auction.bestAskQuantity())
+                .put("imbalance_at_equilibrium", auction.indicativeImbalanceQuantityAtEquilibriumPrice())
+                .put("imbalance_at_market", auction.indicativeImbalanceQuantityAtMarketOrder())
+                .put("week52_high", auction.week52High()).put("week52_low", auction.week52Low());
         if (mover.priceBand() != null) {
             var band = mover.priceBand();
             preOpen.putObject("price_band").put("from_percent", band.fromPercent()).put("to_percent", band.toPercent())
@@ -120,7 +133,27 @@ final class OpenRouterPreOpenLevelTwo implements PreOpenLevelTwoPort {
         context.previousCandles().forEach(candle -> candles.addArray().add(candle.start()).add(candle.open())
                 .add(candle.high()).add(candle.low()).add(candle.close()).add(candle.volume()));
         var earlier = row.putArray("earlier_sessions");
-        context.earlierSessions().forEach(session -> summary(earlier.addObject(), session));
+        context.earlierSessions().forEach(session -> {
+            ObjectNode day = earlier.addObject();
+            summary(day, session.summary());
+            var dayCandles = day.putArray("five_minute_candles");
+            session.candles().forEach(candle -> dayCandles.addArray().add(candle.start()).add(candle.open())
+                    .add(candle.high()).add(candle.low()).add(candle.close()).add(candle.volume()));
+        });
+        TodayData today = context.today();
+        if (today != null) {
+            ObjectNode live = row.putObject("today").put("as_of", today.asOf().toString())
+                    .put("candle_minutes", today.intervalMinutes());
+            if (today.quote() != null) {
+                var quote = today.quote();
+                live.putObject("quote").put("last_price", quote.lastPrice()).put("open", quote.open())
+                        .put("high", quote.high()).put("low", quote.low()).put("previous_close", quote.previousClose())
+                        .put("volume", quote.volume()).put("bid", quote.bid()).put("ask", quote.ask());
+            }
+            var todayCandles = live.putArray("completed_candles");
+            today.candles().forEach(candle -> todayCandles.addArray().add(candle.start()).add(candle.open())
+                    .add(candle.high()).add(candle.low()).add(candle.close()).add(candle.volume()));
+        }
         return row;
     }
 

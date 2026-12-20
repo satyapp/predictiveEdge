@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { bandFileKind, bandReportDate, loadLatestPreOpenScan, PreOpenLevelTwoResult, runInParallel, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, withResult } from './preOpenScalp';
+import { bandFileKind, bandReportDate, loadLatestPreOpenScan, planEvidence, PreOpenLevelTwoResult, rankPlans, runInParallel, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, ScalpPlan, withResult } from './preOpenScalp';
 
 vi.mock('./auth', () => ({ authenticatedFetch: (path: string, init: RequestInit) => fetch(path, init) }));
 
@@ -78,7 +78,38 @@ describe('pre-open scan', () => {
   });
 
   it('shows the reason sent by the server', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"message":"Pre-open prices start at 9:00 AM IST."}', { status: 400 })));
-    await expect(runPreOpenLevelOne('token')).rejects.toThrow('Pre-open prices start at 9:00 AM IST.');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"message":"Upload the pre-open file first."}', { status: 400 })));
+    await expect(runPreOpenLevelOne('token', { broker: 'FYERS', brokerAccountId: 'a', universe: 50, tradingDate: '2026-12-18' }))
+      .rejects.toThrow('Upload the pre-open file first.');
+  });
+
+  it('sends the broker, universe and date with Level 1', async () => {
+    const request = vi.fn(async () => new Response('{}'));
+    vi.stubGlobal('fetch', request);
+    await runPreOpenLevelOne('token', { broker: 'FYERS', brokerAccountId: 'account-1', universe: 100, tradingDate: '2026-12-18' });
+    expect(request).toHaveBeenCalledWith('/api/chart-intelligence/v1/pre-open-scalps', expect.objectContaining({
+      method: 'POST', body: '{"broker":"FYERS","brokerAccountId":"account-1","universe":100,"tradingDate":"2026-12-18"}' }));
+  });
+
+  it('restores the scan of the chosen date', async () => {
+    const request = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', request);
+    await loadLatestPreOpenScan('token', '2026-12-18');
+    expect(request).toHaveBeenCalledWith('/api/chart-intelligence/v1/pre-open-scalps/latest?date=2026-12-18', expect.anything());
+  });
+
+  it('ranks plans with a trade first, then by conviction, then by Level 1 rank', () => {
+    const plan = (symbol: string, decision: ScalpPlan['decision'], conviction: ScalpPlan['conviction'], levelOneRank: number) =>
+      ({ symbol, decision, conviction, levelOneRank }) as ScalpPlan;
+    expect(rankPlans([plan('A', 'NO_TRADE', 'HIGH', 1), plan('B', 'LONG', 'LOW', 2), plan('C', 'SHORT', 'HIGH', 5),
+      plan('D', 'LONG', 'HIGH', 3), plan('E', 'LONG', 'MEDIUM', 4)]).map((value) => value.symbol))
+      .toEqual(['D', 'C', 'E', 'B', 'A']);
+  });
+
+  it('says whether a plan used today\u2019s candles', () => {
+    const base = { previousSession: '2026-12-17', previousSessionCandles: 75, sessions: 3 } as ScalpPlan;
+    expect(planEvidence({ ...base, todayIntervalMinutes: null })).toBe('the pre-open file and 3 sessions of 5-minute candles to 2026-12-17');
+    expect(planEvidence({ ...base, todayIntervalMinutes: 3, todayCandles: 4 }))
+      .toBe('the pre-open file, 3 sessions of 5-minute candles to 2026-12-17, the live quote and 4 completed 3-minute candles of today');
   });
 });

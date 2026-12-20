@@ -211,6 +211,20 @@ public final class JpaStageOneActivityStore implements StageOneActivityStore {
     }
 
     @Override
+    public List<StageOneActivityStore.PreOpenRow> latestPreOpenRows(UUID userId, java.time.LocalDate tradingDate) {
+        Objects.requireNonNull(userId, "User id is required");
+        Objects.requireNonNull(tradingDate, "Trading date is required");
+        return transactions.execute(status -> searchResults.findFirstByUserIdAndCategoryAndTradingDateOrderBySearchedAtDesc(
+                        userId, SearchEvidenceCategory.PRE_OPEN.name(), tradingDate)
+                .map(preOpen -> searchResultPreOpen.findByKeySearchId(preOpen.searchId()).stream()
+                        .sorted(Comparator.comparingInt(SearchResultPreOpen::screenRank))
+                        .map(row -> new StageOneActivityStore.PreOpenRow(preOpen.searchId(), preOpen.tradingDate(),
+                                row.key().symbol(), row.screenRank(), row.brokerRow(), row.detail(), row.createdAt()))
+                        .toList())
+                .orElse(List.of()));
+    }
+
+    @Override
     public void recordEvidence(EvidenceSave evidence) {
         EvidenceDomain domain = domain(evidence.domain());
         JsonNode items = readArray(evidence.evidenceJson(), "Evidence JSON");
