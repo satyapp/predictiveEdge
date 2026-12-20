@@ -94,8 +94,8 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   }, [session.accessToken, bandDate]);
 
   /**
-   * Runs Level 1 on the chosen date's pre-open file, then Level 2 on every stock it returns, without waiting for the
-   * market to open. The previous ranking stays until the new one is ready. Level 2 plans stay until new ones replace them.
+   * Runs Level 1 on the chosen date's pre-open file. Level 2 runs only when the user selects stocks and asks for it.
+   * The previous ranking stays until the new one is ready. Level 2 plans stay until new ones replace them.
    */
   async function scan() {
     if (broker !== 'FYERS') return setNotice('Zerodha is not available yet. Choose FYERS.');
@@ -104,25 +104,20 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     if (!accountId) return setNotice('Reconnect FYERS in Settings because its account identity is unavailable.');
     restored.current = true;
     setNotice(''); setRunning('LEVEL_ONE');
-    let next: { runId: string; run: PreOpenLevelOneRun };
     try {
-      next = await runPreOpenLevelOne(session.accessToken, { broker, brokerAccountId: accountId, universe, tradingDate });
-    } catch (failure) {
-      setNotice(message(failure, 'The pre-open scan failed.'));
-      setRunning(undefined);
-      return;
-    }
-    if (!open.current) return;
-    setLevelOne(next); setFailures([]); setSelected([]); setShowAllPlans(false);
-    await planScalps(next, next.run.stocks.map((stock) => stock.mover.symbol), accountId);
+      const next = await runPreOpenLevelOne(session.accessToken, { broker, brokerAccountId: accountId, universe, tradingDate });
+      if (!open.current) return;
+      setLevelOne(next); setFailures([]); setSelected([]); setShowAllPlans(false);
+    } catch (failure) { setNotice(message(failure, 'The pre-open scan failed.')); }
+    finally { if (open.current) setRunning(undefined); }
   }
 
   /**
-   * Level 2 plans several stocks at a time, started in Level 1 order; each request still holds one stock. A stock that
-   * fails is selected, so it can be run again.
+   * Plans the selected stocks, several at a time and started in Level 1 order; each request still holds one stock, and
+   * each plan is shown as soon as it is ready. A stock that fails stays selected, so it can be run again.
    */
   async function planScalps(run: { runId: string; run: PreOpenLevelOneRun }, symbols: string[], accountId: string) {
-    if (symbols.length === 0) { setRunning(undefined); return; }
+    if (symbols.length === 0) return;
     setFailures([]); setQueue(symbols); setRunning('LEVEL_TWO');
     await runInParallel(symbols, LEVEL_TWO_PARALLEL_REQUESTS,
       (symbol) => runPreOpenLevelTwo(session.accessToken, run.runId, accountId, symbol),
@@ -131,7 +126,6 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
         setQueue((current) => current.filter((value) => value !== symbol));
         if (result.status === 'rejected') {
           setFailures((current) => [...current, { symbol, reason: message(result.reason, 'Level 2 analysis failed.') }]);
-          setSelected((current) => current.includes(symbol) ? current : [...current, symbol]);
           return;
         }
         setResults((current) => withResult(current, result.value));
@@ -171,7 +165,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     {notice && <p className="engine-note" role="status">{notice}</p>}
 
     <section className="category-workspace">
-      <div className="section-heading"><div><p className="eyebrow">STEP 1 · PRE-OPEN SCAN</p><h3>Explore by setup</h3><p>Upload the date’s NSE pre-open market file and your FYERS-approved intraday list in Stock Search first. Level 2 starts as soon as Level 1 finishes. Before 9:16 AM IST it plans from the pre-open file and the last three sessions; after that it adds today’s completed candles.</p></div><span>TOP 20</span></div>
+      <div className="section-heading"><div><p className="eyebrow">STEP 1 · PRE-OPEN SCAN</p><h3>Explore by setup</h3><p>Upload the date’s NSE pre-open market file and your FYERS-approved intraday list in Stock Search first. Then select stocks from the Level 1 list for Level 2. Before 9:16 AM IST Level 2 plans from the pre-open file and the last three sessions; after that it adds today’s completed candles.</p></div><span>TOP 20</span></div>
       <div className="screener-controls">
         <label>Broker<select value={broker} disabled={Boolean(running)} onChange={(event) => setBroker(event.target.value as ScreenerBroker)}>
           <option value="FYERS">FYERS</option><option value="ZERODHA" disabled>Zerodha · coming soon</option></select></label>
@@ -180,8 +174,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
         <label>Date<input type="date" value={tradingDate} max={todayIst()} disabled={Boolean(running)}
           onChange={(event) => { if (event.target.value) setTradingDate(event.target.value); }} /></label>
         <button className="start-engine" type="button" disabled={Boolean(running)} onClick={() => void scan()}>{
-          running === 'LEVEL_ONE' ? 'Running Level 1…' : running === 'LEVEL_TWO' ? 'Running Level 2…'
-            : fyers?.connected ? '⌕ Get the Pre-open Qualified Stocks' : 'Connect FYERS in Settings to get stocks'}</button>
+          running === 'LEVEL_ONE' ? 'Running Level 1…' : fyers?.connected ? '⌕ Get the Pre-open Qualified Stocks' : 'Connect FYERS in Settings to get stocks'}</button>
       </div>
       <div className="band-upload">
         <div><b>NSE price bands for today</b><p>The scan uses NSE’s complete band list for every stock’s circuit limits, and the band change report to add EQ stocks whose band was widened. Upload them in Stock Search as File types Security List and Price Band Change. A band is never a buy or sell signal.</p></div>
@@ -221,10 +214,10 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
             <td><Direction value={bias} /></td><td><b>{score}</b></td><td className="analysis">{analysis}</td>
           </tr>)}</tbody>
         </table></div>}
-      {run && <div className="level-two-action"><p>{selected.length === 0 ? 'Level 2 plans every stock automatically. Select stocks here to plan them again.'
+      {run && <div className="level-two-action"><p>{selected.length === 0 ? 'Select all stocks or only the ones you want to send to Level 2.'
         : `${selected.length} of ${run.stocks.length} stocks selected`}</p>
         <button className="start-engine" type="button" disabled={Boolean(running) || selected.length === 0} onClick={planSelected}>{
-          running === 'LEVEL_TWO' ? 'Running Level 2…' : 'Run Level 2 again for selected'}</button></div>}
+          running === 'LEVEL_TWO' ? 'Running Level 2…' : 'Run Level 2 analysis'}</button></div>}
     </section>
 
     <section className="consolidated-panel" aria-busy={running === 'LEVEL_TWO'}>
@@ -232,11 +225,11 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
         ? `${trades} of ${scalps.length} stocks have a trade plan. Showing ${showAllPlans ? 'all' : `the top ${Math.min(TOP_PLANS, scalps.length)}`}: trades first, then by conviction. Last result at ${istTime(latest.generatedAt)} IST. ${latest.model}`
         : 'The Haiku 5.5 agent plans each scalp from the pre-open file and the last three sessions of five-minute candles, plus today’s completed candles once the market is open.'}</p></div><span>HAIKU 5.5</span></div>
       {queue.length > 0 && <p className="level-two-queue" role="status"><b>Analysing {queue.slice(0, LEVEL_TWO_PARALLEL_REQUESTS).join(', ')}</b>{queue.length > LEVEL_TWO_PARALLEL_REQUESTS && <span>Waiting: {queue.slice(LEVEL_TWO_PARALLEL_REQUESTS).join(', ')}</span>}</p>}
-      {failures.length > 0 && <div className="engine-note"><p>No plan for these stocks. They are selected in the Level 1 list, so you can run Level 2 again.</p>
+      {failures.length > 0 && <div className="engine-note"><p>No plan for these stocks. They stay selected, so you can run Level 2 again.</p>
         <ul>{failures.map((failure) => <li key={failure.symbol}><b>{failure.symbol}</b> {failure.reason}</li>)}</ul></div>}
       {fromEarlierScan && <p className="engine-note">These plans and their ranks are from an earlier scan today. They stay here until you run Level 2 on the new ranking.</p>}
       {scalps.length === 0 ? <div className="screener-empty"><i>◎</i><div><b>No scalping plans yet</b><p>{running === 'LEVEL_TWO'
-        ? 'Each plan appears here as soon as it is ready.' : 'Level 2 runs automatically after Level 1.'}</p></div></div>
+        ? 'Each plan appears here as soon as it is ready.' : 'Select stocks in the Level 1 list, then run Level 2 analysis.'}</p></div></div>
         : <div className="scalp-list">{shownScalps.map(({ plan, windowStart, windowEnd }) => <article key={plan.symbol} className={plan.decision === 'NO_TRADE' ? 'no-trade' : plan.circuitRisk ? 'circuit-risk' : ''}>
           <header><span>#{plan.levelOneRank}</span><h4>{plan.symbol}</h4><Direction value={plan.decision} /><small>{plan.conviction.toLowerCase()} conviction</small></header>
           {plan.circuitRisk && <div className="circuit-risk-alert" role="alert"><b>⚠ Circuit risk · {plan.circuitRisk.side === 'UPPER' ? 'upper' : 'lower'} circuit {rupees(plan.circuitRisk.limit)}</b>

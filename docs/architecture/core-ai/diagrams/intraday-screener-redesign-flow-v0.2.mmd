@@ -55,7 +55,10 @@ flowchart TB
     SHOW1["UI card: Pre-open qualified stocks<br/>shows these 20"]
     TOP --> SHOW1
 
-    subgraph EVID2["5. Level 2 evidence per stock (20 stocks), starts right after Level 1, never waits"]
+    PICKUSER["User selects all 20 or any of them,<br/>then clicks Run Level 2 analysis"]
+    SHOW1 --> PICKUSER
+
+    subgraph EVID2["5. Level 2 evidence per selected stock, never waits for the open"]
         PRE2["Pre-open CSV details"]
         H3["Last 3 trading sessions 5-min candles<br/>(broker history API)"]
         OPEN{"Time when this stock's<br/>request is built (IST)?"}
@@ -67,13 +70,13 @@ flowchart TB
         OPEN --> M1
         OPEN --> M3
     end
-    TOP --> PRE2
+    PICKUSER --> PRE2
 
     subgraph L2["6. Level 2 AI: Haiku 5.5 via OpenRouter"]
-        PLAN["One request per stock, 4 at a time,<br/>each plan shown as soon as ready:<br/>direction, entry, stop, target, conviction, trigger, risk"]
+        PLAN["One request per selected stock, 4 at a time,<br/>each plan shown as soon as ready:<br/>direction, entry, stop, target, conviction, trigger, risk"]
         CHECK["Code validates prices,<br/>circuit room, Level 1 conflict"]
-        SAVE2["Save all 20 Level 2 plans<br/>(PRE_OPEN_SCALP_LEVEL_TWO)"]
-        PICK["Top 10 plans: plans with a trade first,<br/>then by conviction"]
+        SAVE2["Save every Level 2 plan<br/>(PRE_OPEN_SCALP_LEVEL_TWO)"]
+        PICK["Top 10 plans: plans with a trade first,<br/>then by conviction; Show all plans on request"]
         PLAN --> CHECK --> SAVE2 --> PICK
     end
     NONE --> PLAN

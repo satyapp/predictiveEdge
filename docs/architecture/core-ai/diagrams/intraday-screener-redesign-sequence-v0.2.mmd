@@ -52,9 +52,11 @@ sequenceDiagram
     API-->>UI: { runId, 20 stocks }
     UI-->>User: Card "Pre-open qualified stocks" (20)
 
-    Note over UI,SVC: Level 2 starts automatically right after Level 1.<br/>It never waits for the market to open.
+    User->>UI: Select all 20 stocks or any of them
+    User->>UI: Click "Run Level 2 analysis"
+    Note over UI,SVC: Level 2 runs only on this click, for the selected stocks.<br/>It never waits for the market to open.
     par 4 stocks at a time, each its own request
-        loop Each of the 20 stocks
+        loop Each selected stock
             UI->>API: POST /pre-open-scalps/{runId}/level-two {symbol}
             API->>SVC: runLevelTwo(run, symbol)
             SVC->>BRK: 5-min history, last 3 sessions
@@ -76,5 +78,5 @@ sequenceDiagram
             API-->>UI: Plan (shown as soon as it is ready)
         end
     end
-    UI->>UI: When all 20 are done, show the top 10:<br/>plans with a trade first, then by conviction
-    UI-->>User: Card "Scalping plans" (top 10; all 20 saved)
+    UI->>UI: Show the top 10 plans: trades first,<br/>then by conviction ("Show all plans" for the rest)
+    UI-->>User: Card "Scalping plans" (top 10; every plan saved)
