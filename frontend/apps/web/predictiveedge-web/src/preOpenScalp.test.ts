@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { bandFileKind, bandReportDate, loadLatestPreOpenScan, PreOpenLevelTwoResult, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, withResult } from './preOpenScalp';
+import { bandFileKind, bandReportDate, loadLatestPreOpenScan, PreOpenLevelTwoResult, runInParallel, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo, withResult } from './preOpenScalp';
 
 vi.mock('./auth', () => ({ authenticatedFetch: (path: string, init: RequestInit) => fetch(path, init) }));
 
@@ -28,6 +28,22 @@ describe('pre-open scan', () => {
       if (symbol === 'TCS') throw new Error('failed');
     }, (symbol, result) => events.push(`${result.status} ${symbol}`), () => true);
     expect(events).toEqual(['start INFY', 'fulfilled INFY', 'start TCS', 'rejected TCS', 'start SBIN', 'fulfilled SBIN']);
+  });
+
+  it('runs at most the given number of stocks at once and reports each as soon as it finishes', async () => {
+    let running = 0;
+    let busiest = 0;
+    const finished: string[] = [];
+    const delays: Record<string, number> = { INFY: 100, TCS: 5, SBIN: 5, HDFC: 5, ITC: 5 };
+    await runInParallel(Object.keys(delays), 2, async (symbol) => {
+      running += 1; busiest = Math.max(busiest, running);
+      await new Promise((resolve) => setTimeout(resolve, delays[symbol]));
+      running -= 1;
+      if (symbol === 'SBIN') throw new Error('failed');
+    }, (symbol, result) => finished.push(`${result.status} ${symbol}`), () => true);
+    expect(busiest).toBe(2);
+    // INFY is slow, so the stocks behind it finish first instead of waiting for it.
+    expect(finished).toEqual(['fulfilled TCS', 'rejected SBIN', 'fulfilled HDFC', 'fulfilled ITC', 'fulfilled INFY']);
   });
 
   it('does not start the waiting stocks after the page is closed', async () => {

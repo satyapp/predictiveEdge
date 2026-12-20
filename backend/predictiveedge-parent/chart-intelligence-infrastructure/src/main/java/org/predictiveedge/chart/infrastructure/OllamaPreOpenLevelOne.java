@@ -9,6 +9,9 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.predictiveedge.chart.application.PreOpenLevelOnePort;
 import org.predictiveedge.chart.application.PreOpenScalp.Direction;
 import org.predictiveedge.chart.application.PreOpenScalp.Mover;
@@ -46,26 +49,73 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
             analysis is one sentence of at most 20 words. It must quote the stock's percentChange and, unless it is
             "na", its tradedValueLakh, and say why the stock was chosen. Mention priceBand only when it is not "none".
             Use only the supplied numbers. Never invent news, prices or levels. Use each symbol once.
+            A request can hold only the gainers or only the losers. Then select from that list alone.
             """;
 
     private final ObjectMapper json;
     private final StructuredChatCompletionTransport transport;
     private final String model;
+    /** How many requests Ollama is sent at once. 1 keeps both sides in a single request. */
+    private final int parallelRequests;
 
     OllamaPreOpenLevelOne(ObjectMapper json, StructuredChatCompletionTransport transport, String model) {
+        this(json, transport, model, 1);
+    }
+
+    OllamaPreOpenLevelOne(ObjectMapper json, StructuredChatCompletionTransport transport, String model,
+            int parallelRequests) {
         this.json = Objects.requireNonNull(json);
         this.transport = Objects.requireNonNull(transport);
         this.model = Objects.requireNonNull(model);
+        if (parallelRequests < 1) throw new IllegalArgumentException("Ollama parallel requests must be at least 1");
+        this.parallelRequests = parallelRequests;
     }
 
     @Override public String model() { return transport.provider() + ":" + model; }
 
+    /**
+     * With more than one parallel request, the gainers and the losers are sent as two requests at the same time, each
+     * on its own virtual thread. A local model writes one answer token at a time, so two half-length answers written
+     * side by side finish in about half the time of one full answer. This needs Ollama to serve two requests at once
+     * (OLLAMA_NUM_PARALLEL of 2 or more); otherwise Ollama queues the second request and the run takes as long as before.
+     */
     @Override
     public List<Selection> select(List<Mover> gainers, int gainerCount, List<Mover> losers, int loserCount) {
+        if (parallelRequests < 2 || gainerCount == 0 || loserCount == 0)
+            return request(gainers, gainerCount, losers, loserCount);
+        try (var threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<List<Selection>> gainerPicks = threads.submit(() -> request(gainers, gainerCount, List.of(), 0));
+            Future<List<Selection>> loserPicks = threads.submit(() -> request(List.of(), 0, losers, loserCount));
+            var selections = new ArrayList<Selection>(answer(gainerPicks, loserPicks));
+            selections.addAll(answer(loserPicks, gainerPicks));
+            return List.copyOf(selections);
+        }
+    }
+
+    /** Waits for one side. When it fails, the other side is cancelled, because the run fails either way. */
+    private static List<Selection> answer(Future<List<Selection>> side, Future<List<Selection>> otherSide) {
+        try {
+            return side.get();
+        } catch (ExecutionException failure) {
+            otherSide.cancel(true);
+            if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+            throw new IllegalStateException("Ollama Level 1 ranking failed", failure.getCause());
+        } catch (InterruptedException failure) {
+            otherSide.cancel(true);
+            side.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Ollama Level 1 ranking was interrupted", failure);
+        }
+    }
+
+    private List<Selection> request(List<Mover> gainers, int gainerCount, List<Mover> losers, int loserCount) {
         ObjectNode schema = json.createObjectNode().put("type", "object").put("additionalProperties", false);
         ObjectNode properties = schema.putObject("properties");
         var required = schema.putArray("required");
-        var prompt = new StringBuilder("Select " + gainerCount + " gainers and " + loserCount + " losers.\n");
+        var wanted = new ArrayList<String>();
+        if (gainerCount > 0) wanted.add(gainerCount + " gainers");
+        if (loserCount > 0) wanted.add(loserCount + " losers");
+        var prompt = new StringBuilder("Select " + String.join(" and ", wanted) + ".\n");
         // Separate lists make the output format enforce the split. With one list, a small model returned only gainers.
         addSide("gainers", gainers, gainerCount, properties, required, prompt);
         addSide("losers", losers, loserCount, properties, required, prompt);

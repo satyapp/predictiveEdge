@@ -44,6 +44,57 @@ class PreOpenScalpAgentsTest {
     }
 
     @Test
+    void levelOneSendsGainersAndLosersAsTwoRequestsAtTheSameTime() {
+        var bothStarted = new java.util.concurrent.CountDownLatch(2);
+        var prompts = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        StructuredChatCompletionTransport parallel = new StructuredChatCompletionTransport() {
+            @Override public String provider() { return "test"; }
+            @Override public String complete(String model, String systemPrompt, String userPrompt, ObjectNode schema,
+                    int maximumOutputTokens) {
+                prompts.add(userPrompt);
+                bothStarted.countDown();
+                try {
+                    // Each request waits for the other one, so this only finishes when both run at the same time.
+                    if (!bothStarted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                        throw new AssertionError("The two sides were not sent at the same time");
+                } catch (InterruptedException failure) {
+                    throw new IllegalStateException(failure);
+                }
+                return schema.path("properties").has("gainers")
+                        ? "{\"gainers\":[{\"symbol\":\"UP\",\"analysis\":\"Gap 5.00%.\",\"bias\":\"LONG\",\"score\":70}]}"
+                        : "{\"losers\":[{\"symbol\":\"DOWN\",\"analysis\":\"Gap -5.00%.\",\"bias\":\"SHORT\",\"score\":60}]}";
+            }
+        };
+
+        var selections = new OllamaPreOpenLevelOne(json, parallel, "qwen3:8b", 2)
+                .select(List.of(mover("UP", Side.GAINER, 200_000L, null)), 1,
+                        List.of(mover("DOWN", Side.LOSER, null, null)), 1);
+
+        assertThat(selections).extracting(value -> value.symbol()).containsExactly("UP", "DOWN");
+        assertThat(prompts).hasSize(2).anyMatch(prompt -> prompt.startsWith("Select 1 gainers.\n")
+                        && prompt.contains("UP,") && !prompt.contains("DOWN,"))
+                .anyMatch(prompt -> prompt.startsWith("Select 1 losers.\n")
+                        && prompt.contains("DOWN,") && !prompt.contains("UP,"));
+    }
+
+    @Test
+    void levelOneFailsWhenEitherParallelSideFails() {
+        StructuredChatCompletionTransport failing = new StructuredChatCompletionTransport() {
+            @Override public String provider() { return "test"; }
+            @Override public String complete(String model, String systemPrompt, String userPrompt, ObjectNode schema,
+                    int maximumOutputTokens) {
+                if (schema.path("properties").has("losers")) throw new IllegalStateException("Ollama analysis is unavailable");
+                return "{\"gainers\":[{\"symbol\":\"UP\",\"analysis\":\"Gap 5.00%.\",\"bias\":\"LONG\",\"score\":70}]}";
+            }
+        };
+
+        assertThatThrownBy(() -> new OllamaPreOpenLevelOne(json, failing, "qwen3:8b", 2)
+                .select(List.of(mover("UP", Side.GAINER, 200_000L, null)), 1,
+                        List.of(mover("DOWN", Side.LOSER, null, null)), 1))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Ollama analysis is unavailable");
+    }
+
+    @Test
     void levelTwoSendsEveryPreviousDayCandleAndMustConclude() throws Exception {
         transport.answer = """
                 {"rationale":"Above the previous high","decision":"LONG","level_one_conflict":"","entry":105.5,"stop_loss":104,"target":108,

@@ -253,10 +253,12 @@ public class ChartIntelligenceInfrastructureConfiguration {
             @Value("${predictiveedge.ai.ollama.model:qwen3:8b}") String model,
             @Value("${predictiveedge.ai.ollama.endpoint:http://localhost:11434/api/chat}") URI endpoint,
             @Value("${predictiveedge.ai.ollama.timeout-seconds:360}") long timeoutSeconds,
-            @Value("${predictiveedge.ai.ollama.context-window-tokens:8192}") int contextTokens) {
+            @Value("${predictiveedge.ai.ollama.context-window-tokens:8192}") int contextTokens,
+            @Value("${predictiveedge.ai.ollama.pre-open-parallel-requests:2}") int parallelRequests) {
         return new OllamaPreOpenLevelOne(json, new OllamaStructuredChatCompletionTransport(json,
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), endpoint,
-                Duration.ofSeconds(timeoutSeconds), Math.min(contextTokens, OllamaPreOpenLevelOne.MAXIMUM_CONTEXT_TOKENS)), model);
+                Duration.ofSeconds(timeoutSeconds), Math.min(contextTokens, OllamaPreOpenLevelOne.MAXIMUM_CONTEXT_TOKENS)), model,
+                parallelRequests);
     }
 
     @Bean

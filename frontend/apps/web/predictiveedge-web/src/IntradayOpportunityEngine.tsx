@@ -3,7 +3,7 @@ import { AuthSession } from './auth';
 import { FyersConnectionStatus, loadFyersConnection } from './fyers';
 import {
   loadLatestPreOpenScan, loadPriceBandList, loadPriceBandReport, PreOpenLevelOneRun, PreOpenLevelTwoResult,
-  PriceBandChange, PriceBandListSummary, PriceBandReport, runOneByOne, runPreOpenLevelOne, runPreOpenLevelTwo,
+  PriceBandChange, PriceBandListSummary, PriceBandReport, LEVEL_TWO_PARALLEL_REQUESTS, runInParallel, runPreOpenLevelOne, runPreOpenLevelTwo,
   ScalpDirection, withResult,
 } from './preOpenScalp';
 import './intraday-opportunity-engine.css';
@@ -97,15 +97,20 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     finally { setRunning(undefined); }
   }
 
-  /** Level 2 gets one stock at a time, in Level 1 order. A stock that fails stays selected. */
+  /**
+   * Level 2 plans several stocks at a time, started in Level 1 order; each request still holds one stock. A stock that
+   * fails stays selected.
+   */
   async function planScalps() {
     const accountId = fyers?.accountId;
     if (!levelOne || !accountId || selected.length === 0) return;
     const symbols = levelOne.run.stocks.map((stock) => stock.mover.symbol).filter((symbol) => selected.includes(symbol));
     setFailures([]); setQueue(symbols); setRunning('LEVEL_TWO');
-    await runOneByOne(symbols, (symbol) => runPreOpenLevelTwo(session.accessToken, levelOne.runId, accountId, symbol),
+    await runInParallel(symbols, LEVEL_TWO_PARALLEL_REQUESTS,
+      (symbol) => runPreOpenLevelTwo(session.accessToken, levelOne.runId, accountId, symbol),
       (symbol, result) => {
-        setQueue((current) => current.slice(1));
+        // Results arrive out of order, so remove this stock rather than the first one in the queue.
+        setQueue((current) => current.filter((value) => value !== symbol));
         if (result.status === 'rejected') {
           setFailures((current) => [...current, { symbol, reason: message(result.reason, 'Level 2 analysis failed.') }]);
           return;
@@ -193,7 +198,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
       <div className="section-heading"><div><p className="eyebrow">STEP 3 · LEVEL 2 ANALYSIS</p><h3>Scalping plans · 9:15 to 9:45 AM</h3><p>{latest
         ? `${trades} of ${scalps.length} stocks have a trade plan. Last result at ${istTime(latest.generatedAt)} IST. ${latest.model}`
         : 'The Haiku 5.5 agent plans each scalp from the previous day’s five-minute candles and recent daily prices.'}</p></div><span>HAIKU 5.5</span></div>
-      {queue.length > 0 && <p className="level-two-queue" role="status"><b>Analysing {queue[0]}</b>{queue.length > 1 && <span>Waiting: {queue.slice(1).join(', ')}</span>}</p>}
+      {queue.length > 0 && <p className="level-two-queue" role="status"><b>Analysing {queue.slice(0, LEVEL_TWO_PARALLEL_REQUESTS).join(', ')}</b>{queue.length > LEVEL_TWO_PARALLEL_REQUESTS && <span>Waiting: {queue.slice(LEVEL_TWO_PARALLEL_REQUESTS).join(', ')}</span>}</p>}
       {failures.length > 0 && <div className="engine-note"><p>No plan for these stocks. They stay selected, so you can run Level 2 again.</p>
         <ul>{failures.map((failure) => <li key={failure.symbol}><b>{failure.symbol}</b> {failure.reason}</li>)}</ul></div>}
       {fromEarlierScan && <p className="engine-note">These plans and their ranks are from an earlier scan today. They stay here until you run Level 2 on the new ranking.</p>}

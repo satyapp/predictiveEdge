@@ -104,17 +104,34 @@ export const runPreOpenLevelTwo = (accessToken: string, runId: string, brokerAcc
     accessToken, `/${encodeURIComponent(runId)}/level-two`, { brokerAccountId, symbol });
 
 /**
- * Analyses the stocks one after another and reports each result as soon as it is ready. A failed stock does not stop
- * the ones behind it. Stocks that are still waiting are skipped once {@link isActive} returns false.
+ * How many Level 2 stocks are analysed at the same time. Each stock is still its own request, so the model never
+ * mixes two stocks. Four stays well inside FYERS's history limit of 10 requests a second and the browser's six
+ * connections per site, which leaves room for the rest of the page.
  */
-export async function runOneByOne<T>(symbols: string[], analyze: (symbol: string) => Promise<T>,
+export const LEVEL_TWO_PARALLEL_REQUESTS = 4;
+
+/**
+ * Analyses up to {@link parallel} stocks at a time, starting them in the given order, and reports each result as soon
+ * as it is ready, so results can arrive out of order. A failed stock does not stop the others. Stocks that have not
+ * started are skipped once {@link isActive} returns false.
+ */
+export async function runInParallel<T>(symbols: string[], parallel: number, analyze: (symbol: string) => Promise<T>,
   onResult: (symbol: string, result: PromiseSettledResult<T>) => void, isActive: () => boolean) {
-  for (const symbol of symbols) {
-    if (!isActive()) return;
-    const [result] = await Promise.allSettled([analyze(symbol)]);
-    if (isActive()) onResult(symbol, result);
+  let next = 0;
+  async function worker() {
+    while (next < symbols.length && isActive()) {
+      const symbol = symbols[next++];
+      const [result] = await Promise.allSettled([analyze(symbol)]);
+      if (isActive()) onResult(symbol, result);
+    }
   }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(parallel, symbols.length)) }, worker));
 }
+
+/** Analyses the stocks one after another. */
+export const runOneByOne = <T>(symbols: string[], analyze: (symbol: string) => Promise<T>,
+  onResult: (symbol: string, result: PromiseSettledResult<T>) => void, isActive: () => boolean) =>
+  runInParallel(symbols, 1, analyze, onResult, isActive);
 
 /** Today's newest Level 1 run and newest Level 2 plans, or null when the scan has not run today. */
 export async function loadLatestPreOpenScan(accessToken: string) {
