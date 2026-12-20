@@ -66,6 +66,9 @@ export type PreOpenAnalysisResponse = {
   candidates?: { symbol: string; previousClose: number; auctionPrice: number; auctionVolume: number }[];
 };
 
+/** The time a finished pre-open file is recorded as observed, after the 09:08 IST auction close. */
+const PRE_OPEN_FINAL_TIME_IST = 'T09:08:30+05:30';
+
 export async function analyzePreOpenCsv(input: {
   accessToken: string;
   brokerAccountId: string;
@@ -76,7 +79,7 @@ export async function analyzePreOpenCsv(input: {
   const form = new FormData();
   form.set('brokerAccountId', input.brokerAccountId);
   form.set('tradingDate', input.tradingDate);
-  form.set('observedAt', `${input.tradingDate}T09:09:30+05:30`);
+  form.set('observedAt', `${input.tradingDate}${PRE_OPEN_FINAL_TIME_IST}`);
   form.set('file', input.file);
   if (input.includeAllCandidates) form.set('includeAllCandidates', 'true');
   const response = await authenticatedFetch('/api/chart-intelligence/v1/pre-open-csv-analyses', {
