@@ -38,7 +38,7 @@ class PreOpenScalpAgentsTest {
                  "losers":[{"symbol":"DOWN","analysis":"Gap -5.00%.","bias":"SHORT","score":60}]}
                 """;
         var widened = BandChange.of("DOWN", "EQ", "Down", new BigDecimal("5"), new BigDecimal("20"));
-        var selections = new OllamaPreOpenLevelOne(json, transport, "qwen3:8b")
+        var selections = new PreOpenLevelOneAgent(json, transport, "qwen3:8b")
                 .select(List.of(mover("UP", Side.GAINER, 200_000L, null)), 1,
                         List.of(mover("DOWN", Side.LOSER, null, widened)), 1);
 
@@ -65,7 +65,7 @@ class PreOpenScalpAgentsTest {
         var mover = new Mover("UP", Side.GAINER, new BigDecimal("100"), new BigDecimal("105"), new BigDecimal("5.0000"),
                 5000L, null, null, null, null, auction, previous);
 
-        new OllamaPreOpenLevelOne(json, transport, "qwen3:8b").select(List.of(mover), 1, List.of(), 0);
+        new PreOpenLevelOneAgent(json, transport, "qwen3:8b").select(List.of(mover), 1, List.of(), 0);
 
         assertThat(transport.prompt).startsWith("Select 1 gainers.\n").doesNotContain("LOSERS")
                 .contains("symbol,previousClose,preOpenPrice,percentChange,tradedValueLakh,bidQty,askQty,week52High,"
@@ -97,7 +97,7 @@ class PreOpenScalpAgentsTest {
             }
         };
 
-        var selections = new OllamaPreOpenLevelOne(json, parallel, "qwen3:8b", 2)
+        var selections = new PreOpenLevelOneAgent(json, parallel, "qwen3:8b", 2)
                 .select(List.of(mover("UP", Side.GAINER, 200_000L, null)), 1,
                         List.of(mover("DOWN", Side.LOSER, null, null)), 1);
 
@@ -119,7 +119,7 @@ class PreOpenScalpAgentsTest {
             }
         };
 
-        assertThatThrownBy(() -> new OllamaPreOpenLevelOne(json, failing, "qwen3:8b", 2)
+        assertThatThrownBy(() -> new PreOpenLevelOneAgent(json, failing, "qwen3:8b", 2)
                 .select(List.of(mover("UP", Side.GAINER, 200_000L, null)), 1,
                         List.of(mover("DOWN", Side.LOSER, null, null)), 1))
                 .isInstanceOf(IllegalStateException.class).hasMessage("Ollama analysis is unavailable");

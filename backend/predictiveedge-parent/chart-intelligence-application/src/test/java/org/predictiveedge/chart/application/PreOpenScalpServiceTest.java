@@ -406,7 +406,7 @@ class PreOpenScalpServiceTest {
             }
         }, clock);
         return new PreOpenScalpService((user, date) -> date.equals(fileDate) ? rows : List.of(), approvals, bands,
-                bandList, levelOne(), levelTwo(), (context, instruments) -> instruments.stream()
+                bandList, user -> levelOne(), levelTwo(), (context, instruments) -> instruments.stream()
                 .map(instrument -> new LiveMarketDataInstrument(instrument, "NSE:" + instrument.symbol() + "-EQ",
                         MarketDataInstrumentKind.EQUITY)).toList(), (context, request) -> {
             historyRequests.add(request);

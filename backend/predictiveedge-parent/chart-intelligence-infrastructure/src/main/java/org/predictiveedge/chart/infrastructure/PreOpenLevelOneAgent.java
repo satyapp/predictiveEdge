@@ -19,8 +19,11 @@ import org.predictiveedge.chart.application.PreOpenScalp.PreviousSession;
 import org.predictiveedge.chart.application.PreOpenScalp.Selection;
 import org.predictiveedge.chart.domain.PreOpenAuctionDetail;
 
-/** Level 1 agent for the pre-open scan. It always uses the local Ollama model, whatever provider Level 1 uses elsewhere. */
-final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
+/**
+ * Level 1 agent for the pre-open scan. It runs on the local Ollama model or on Haiku through OpenRouter, whichever the
+ * user chose in Settings, whatever provider Level 1 uses elsewhere.
+ */
+final class PreOpenLevelOneAgent implements PreOpenLevelOnePort {
     /**
      * A request holds one side of at most 50 stocks, about 60 tokens each, so it needs about 5,000 tokens. A larger
      * context only takes memory, which slows a local model down.
@@ -75,11 +78,11 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
     /** How many requests Ollama is sent at once. 1 keeps both sides in a single request. */
     private final int parallelRequests;
 
-    OllamaPreOpenLevelOne(ObjectMapper json, StructuredChatCompletionTransport transport, String model) {
+    PreOpenLevelOneAgent(ObjectMapper json, StructuredChatCompletionTransport transport, String model) {
         this(json, transport, model, 1);
     }
 
-    OllamaPreOpenLevelOne(ObjectMapper json, StructuredChatCompletionTransport transport, String model,
+    PreOpenLevelOneAgent(ObjectMapper json, StructuredChatCompletionTransport transport, String model,
             int parallelRequests) {
         this.json = Objects.requireNonNull(json);
         this.transport = Objects.requireNonNull(transport);
@@ -92,8 +95,8 @@ final class OllamaPreOpenLevelOne implements PreOpenLevelOnePort {
 
     /**
      * With more than one parallel request, the gainers and the losers are sent as two requests at the same time, each
-     * on its own virtual thread. A local model writes one answer token at a time, so two half-length answers written
-     * side by side finish in about half the time of one full answer. This needs Ollama to serve two requests at once
+     * on its own virtual thread. A model writes one answer token at a time, so two half-length answers written side by
+     * side finish in about half the time of one full answer. On Ollama this needs it to serve two requests at once
      * (OLLAMA_NUM_PARALLEL of 2 or more); otherwise Ollama queues the second request and the run takes as long as before.
      */
     @Override

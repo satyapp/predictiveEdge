@@ -16,6 +16,7 @@ import org.predictiveedge.chart.application.MarketScreenCsvAnalysisService;
 import org.predictiveedge.chart.application.MarketScreenHistoricalAnalysisService;
 import org.predictiveedge.chart.application.LiveMarketScreenAnalysisService;
 import org.predictiveedge.chart.application.LiveMarketScreenSource;
+import org.predictiveedge.chart.application.AiModelSettings;
 import org.predictiveedge.chart.application.FyersIntradayApprovals;
 import org.predictiveedge.chart.application.NsePriceBandChanges;
 import org.predictiveedge.chart.application.NsePriceBandList;
@@ -39,6 +40,7 @@ import org.predictiveedge.marketintelligence.application.PreOpenAuctionQueryPort
 import org.predictiveedge.marketintelligence.application.PreOpenAuctionPublicationPort;
 import org.predictiveedge.intelligence.connector.IntelligenceDataConnector;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.beans.factory.annotation.Value;
@@ -248,16 +250,51 @@ public class ChartIntelligenceInfrastructureConfiguration {
     }
 
     @Bean
-    PreOpenLevelOnePort preOpenLevelOne(ObjectMapper json,
+    AiModelSettings aiModelSettings(JdbcTemplate jdbc) {
+        return new AiModelSettings(new JdbcAiModelSettingsStore(jdbc), Clock.systemUTC());
+    }
+
+    @Bean
+    @Qualifier("ollamaPreOpenLevelOne")
+    PreOpenLevelOnePort ollamaPreOpenLevelOne(ObjectMapper json,
             @Value("${predictiveedge.ai.ollama.model:qwen3:8b}") String model,
             @Value("${predictiveedge.ai.ollama.endpoint:http://localhost:11434/api/chat}") URI endpoint,
             @Value("${predictiveedge.ai.ollama.timeout-seconds:360}") long timeoutSeconds,
             @Value("${predictiveedge.ai.ollama.context-window-tokens:8192}") int contextTokens,
             @Value("${predictiveedge.ai.ollama.pre-open-parallel-requests:2}") int parallelRequests) {
-        return new OllamaPreOpenLevelOne(json, new OllamaStructuredChatCompletionTransport(json,
+        return new PreOpenLevelOneAgent(json, new OllamaStructuredChatCompletionTransport(json,
                 HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build(), endpoint,
-                Duration.ofSeconds(timeoutSeconds), Math.min(contextTokens, OllamaPreOpenLevelOne.MAXIMUM_CONTEXT_TOKENS)), model,
+                Duration.ofSeconds(timeoutSeconds), Math.min(contextTokens, PreOpenLevelOneAgent.MAXIMUM_CONTEXT_TOKENS)), model,
                 parallelRequests);
+    }
+
+    /**
+     * Level 1 on Haiku through OpenRouter, for users who chose it in Settings. The OpenRouter connection is made per
+     * request, so a missing API key fails only this choice and not startup.
+     */
+    @Bean
+    @Qualifier("haikuPreOpenLevelOne")
+    PreOpenLevelOnePort haikuPreOpenLevelOne(ObjectMapper json,
+            @Value("${predictiveedge.ai.openrouter.api-key:}") String apiKey,
+            @Value("${predictiveedge.ai.openrouter.pre-open-level-one-model:anthropic/claude-haiku-5.5}") String model,
+            @Value("${predictiveedge.ai.openrouter.endpoint:https://openrouter.ai/api/v1/chat/completions}") URI endpoint,
+            @Value("${predictiveedge.ai.openrouter.timeout-seconds:180}") long timeoutSeconds,
+            @Value("${predictiveedge.ai.openrouter.application-url:}") String applicationUrl,
+            @Value("${predictiveedge.ai.openrouter.application-name:PredictiveEdge}") String applicationName) {
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        StructuredChatCompletionTransport openRouter = new StructuredChatCompletionTransport() {
+            @Override public String provider() { return "openrouter"; }
+            @Override public String complete(String requestModel, String systemPrompt, String userPrompt,
+                    com.fasterxml.jackson.databind.node.ObjectNode schema, int maximumOutputTokens) {
+                if (apiKey.isBlank())
+                    throw new IllegalStateException("Set OPENROUTER_API_KEY to run Level 1 on Haiku, or choose Ollama in Settings.");
+                return new OpenRouterStructuredChatCompletionTransport(json, http, endpoint,
+                        Duration.ofSeconds(timeoutSeconds), apiKey, applicationUrl, applicationName, true)
+                        .complete(requestModel, systemPrompt, userPrompt, schema, maximumOutputTokens);
+            }
+        };
+        // Both sides are always sent at the same time: OpenRouter serves them in parallel.
+        return new PreOpenLevelOneAgent(json, openRouter, model, 2);
     }
 
     @Bean
@@ -279,9 +316,11 @@ public class ChartIntelligenceInfrastructureConfiguration {
     @Bean
     PreOpenScalpService preOpenScalpService(StageOneActivityStore store, ObjectProvider<IntradayQuoteSource> quotes,
             FyersIntradayApprovals approvals, NsePriceBandChanges bands, NsePriceBandList bandList,
-            PreOpenLevelOnePort levelOne, PreOpenLevelTwoPort levelTwo, LiveMarketDataInstrumentResolver instruments,
-            HistoricalMarketDataProvider history) {
-        return new PreOpenScalpService(store::latestPreOpenRows, approvals, bands, bandList, levelOne, levelTwo,
+            AiModelSettings models, @Qualifier("ollamaPreOpenLevelOne") PreOpenLevelOnePort ollama,
+            @Qualifier("haikuPreOpenLevelOne") PreOpenLevelOnePort haiku, PreOpenLevelTwoPort levelTwo,
+            LiveMarketDataInstrumentResolver instruments, HistoricalMarketDataProvider history) {
+        return new PreOpenScalpService(store::latestPreOpenRows, approvals, bands, bandList,
+                user -> models.preOpenLevelOne(user) == AiModelSettings.LevelOneModel.HAIKU ? haiku : ollama, levelTwo,
                 instruments, history, quotes::getIfAvailable, Clock.systemUTC());
     }
 

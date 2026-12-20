@@ -67,8 +67,8 @@ import org.predictiveedge.chart.domain.PreOpenAuctionDetail;
  * Runs both AI levels of the Intraday Screener from the NSE pre-open file the user uploaded for the trading date.
  *
  * <p>Level 1 keeps the file's rows that are in the broker's approved intraday list, takes the largest gainers and
- * losers by the file's own %CHANGE, adds a summary of each stock's previous session, and asks the local model for its
- * ten best stocks of each side. Level 2 plans one stock at a time from the pre-open row and the last three sessions of
+ * losers by the file's own %CHANGE, adds a summary of each stock's previous session, and asks the model the user chose
+ * in Settings (the local Ollama model or Haiku) for its ten best stocks of each side. Level 2 plans one stock at a time from the pre-open row and the last three sessions of
  * five-minute candles. When the market is already open on the trading date, it also gets the live quote and the
  * candles of the trading date that have closed: one-minute candles before 9:18 AM IST and three-minute candles after.
  * It never waits for the market to open.
@@ -114,7 +114,8 @@ public final class PreOpenScalpService {
     private final FyersIntradayApprovals approvals;
     private final NsePriceBandChanges bands;
     private final NsePriceBandList bandList;
-    private final PreOpenLevelOnePort levelOne;
+    /** The Level 1 model each user chose in Settings. */
+    private final Function<UUID, PreOpenLevelOnePort> levelOne;
     private final PreOpenLevelTwoPort levelTwo;
     private final LiveMarketDataInstrumentResolver instruments;
     private final HistoricalMarketDataProvider history;
@@ -126,7 +127,7 @@ public final class PreOpenScalpService {
 
     /** @param quotes supplies null when no live quote source is configured */
     public PreOpenScalpService(PreOpenFile preOpenFile, FyersIntradayApprovals approvals, NsePriceBandChanges bands,
-            NsePriceBandList bandList, PreOpenLevelOnePort levelOne, PreOpenLevelTwoPort levelTwo,
+            NsePriceBandList bandList, Function<UUID, PreOpenLevelOnePort> levelOne, PreOpenLevelTwoPort levelTwo,
             LiveMarketDataInstrumentResolver instruments, HistoricalMarketDataProvider history,
             Supplier<IntradayQuoteSource> quotes, Clock clock) {
         this(preOpenFile, approvals, bands, bandList, levelOne, levelTwo, instruments, history, quotes, clock,
@@ -134,7 +135,7 @@ public final class PreOpenScalpService {
     }
 
     PreOpenScalpService(PreOpenFile preOpenFile, FyersIntradayApprovals approvals, NsePriceBandChanges bands,
-            NsePriceBandList bandList, PreOpenLevelOnePort levelOne, PreOpenLevelTwoPort levelTwo,
+            NsePriceBandList bandList, Function<UUID, PreOpenLevelOnePort> levelOne, PreOpenLevelTwoPort levelTwo,
             LiveMarketDataInstrumentResolver instruments, HistoricalMarketDataProvider history,
             Supplier<IntradayQuoteSource> quotes, Clock clock, Duration historySpacing) {
         this.preOpenFile = Objects.requireNonNull(preOpenFile);
@@ -234,7 +235,8 @@ public final class PreOpenScalpService {
 
         int gainerCount = Math.min(SELECTED_PER_SIDE, gainers.size());
         int loserCount = Math.min(SELECTED_PER_SIDE, losers.size());
-        List<SelectedStock> selected = selected(gainers, gainerCount, losers, loserCount);
+        PreOpenLevelOnePort model = Objects.requireNonNull(levelOne.apply(userId), "Level 1 model is not configured");
+        List<SelectedStock> selected = selected(model, gainers, gainerCount, losers, loserCount);
         if (selected.size() < gainerCount + loserCount)
             warnings.add("Level 1 returned " + selected.size() + " usable stocks instead of "
                     + (gainerCount + loserCount) + ".");
@@ -246,7 +248,7 @@ public final class PreOpenScalpService {
             warnings.add("The 9:15 to 9:45 AM window is over. Use this run for review only.");
         Instant pricedAt = rows.stream().map(PreOpenRow::storedAt).filter(Objects::nonNull)
                 .max(Comparator.naturalOrder()).orElse(clock.instant());
-        return new LevelOneRun(tradingDate, pricedAt, phase, levelOne.model(), inList.size(), priced.size(),
+        return new LevelOneRun(tradingDate, pricedAt, phase, model.model(), inList.size(), priced.size(),
                 selected, warnings, broker, universe, Stream.concat(gainers.stream(), losers.stream()).toList());
     }
 
@@ -354,7 +356,8 @@ public final class PreOpenScalpService {
         if (wait > 0) LockSupport.parkNanos(wait);
     }
 
-    private List<SelectedStock> selected(List<Mover> gainers, int gainerCount, List<Mover> losers, int loserCount) {
+    private static List<SelectedStock> selected(PreOpenLevelOnePort levelOne, List<Mover> gainers, int gainerCount,
+            List<Mover> losers, int loserCount) {
         var shortlist = new HashMap<String, Mover>();
         gainers.forEach(mover -> shortlist.put(mover.symbol(), mover));
         losers.forEach(mover -> shortlist.put(mover.symbol(), mover));
