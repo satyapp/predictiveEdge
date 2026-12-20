@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { LEVEL_ONE_MODEL_LABEL, LevelOneModel, levelOneModelLabel, loadAiModelSettings } from './aiModels';
 import { AuthSession } from './auth';
 import { FyersConnectionStatus, loadFyersConnection } from './fyers';
 import {
@@ -45,6 +46,8 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
   /** The date of the pre-open file to screen. Its price bands are used too; both are uploaded in Stock Search. */
   const [tradingDate, setTradingDate] = useState(todayIst);
   const [showAllPlans, setShowAllPlans] = useState(false);
+  /** The Level 1 model chosen in Settings. A saved run names the model it used. */
+  const [levelOneModel, setLevelOneModel] = useState<LevelOneModel>();
   const bandDate = tradingDate;
   const [bandReport, setBandReport] = useState<PriceBandReport | null>();
   const [bandList, setBandList] = useState<PriceBandListSummary | null>();
@@ -56,6 +59,11 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     open.current = true;
     return () => { open.current = false; };
   }, []);
+
+  useEffect(() => {
+    void loadAiModelSettings(session.accessToken).then((settings) => setLevelOneModel(settings.preOpenLevelOne))
+      .catch(() => setLevelOneModel(undefined));
+  }, [session.accessToken]);
 
   useEffect(() => {
     void loadFyersConnection(session.accessToken).then(setFyers).catch(() => setFyers(undefined));
@@ -149,6 +157,7 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
       || left.symbol.localeCompare(right.symbol));
   const otherSeries = (bandReport?.changes.length ?? 0) - intradayBands.length;
   const run = levelOne?.run;
+  const levelOneName = LEVEL_ONE_MODEL_LABEL[levelOneModel ?? 'OLLAMA'];
   const allSelected = run !== undefined && selected.length === run.stocks.length;
   const runs = results.map((result) => result.run);
   const scalps = rankPlans(runs.map((scalp) => scalp.plan))
@@ -196,11 +205,12 @@ export function IntradayOpportunityEngine({ session }: { session: AuthSession })
     <section className="qualified-panel" aria-busy={running === 'LEVEL_ONE'}>
       <div className="section-heading"><div><p className="eyebrow">STEP 2 · LEVEL 1 ANALYSIS</p><h3>Pre-open qualified stocks</h3><p>{run
         ? `${run.pricedStocks} of ${run.universeStocks} approved stocks moved in the pre-open file uploaded at ${istTime(run.pricedAt)} IST for ${run.tradingDate}${run.universe ? `. Compared the largest ${run.universe / 2} gainers and ${run.universe / 2} losers` : ''}. ${run.model}`
-        : 'The Ollama agent picks the best 10 gainers and 10 losers from the largest movers in the pre-open file.'}</p></div><span>OLLAMA</span></div>
+        : `The ${levelOneName} agent picks the best 10 gainers and 10 losers from the largest movers in the pre-open file. Choose the model in Settings.`}</p></div><span>{(run && running !== 'LEVEL_ONE' ? levelOneModelLabel(run.model) : levelOneName).toUpperCase()}</span></div>
       {run && running === 'LEVEL_ONE' && <p className="level-two-queue" role="status"><b>Level 1 is ranking the stocks</b><span>The previous results stay here until it finishes.</span></p>}
       {run?.warnings.map((warning) => <p className="engine-note" key={warning}>{warning}</p>)}
       {!run ? <div className="screener-empty"><i>◎</i><div><b>{running === 'LEVEL_ONE' ? 'Level 1 is ranking the stocks' : 'No pre-open stocks yet'}</b><p>{running === 'LEVEL_ONE'
-        ? 'The local Ollama model can take a few minutes.' : 'Select Get the Pre-open Qualified Stocks to start.'}</p></div></div>
+        ? (levelOneModel === 'HAIKU' ? 'Haiku usually answers in under half a minute.' : 'The local Ollama model can take a minute or two.')
+        : 'Select Get the Pre-open Qualified Stocks to start.'}</p></div></div>
         : <div className="engine-table"><table>
           <thead><tr><th><input type="checkbox" aria-label="Select all stocks for Level 2" checked={allSelected} disabled={Boolean(running)}
             onChange={() => setSelected(allSelected ? [] : run.stocks.map((stock) => stock.mover.symbol))} /></th><th>Rank</th><th>Stock</th><th>Previous close</th><th>Pre-open price</th><th>Change</th><th>Auction volume</th><th>Band</th><th>Bias</th><th>Score</th><th>Level 1 analysis</th></tr></thead>

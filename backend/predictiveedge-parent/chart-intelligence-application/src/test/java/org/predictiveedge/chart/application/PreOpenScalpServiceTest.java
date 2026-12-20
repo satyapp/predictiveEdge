@@ -66,6 +66,8 @@ class PreOpenScalpServiceTest {
     private String conflict = "";
     private PlanDraft draft = plan(Direction.LONG, "101", "100", "103");
     private List<Selection> levelOneAnswer;
+    private String levelOneModel = "ollama:test";
+    private UUID levelOneUser;
 
     @Test
     void levelOneComparesTheLargestApprovedMoversOfTheUploadedFile() {
@@ -88,6 +90,14 @@ class PreOpenScalpServiceTest {
         assertThat(run.stocks()).extracting(PreOpenScalp.SelectedStock::score)
                 .isSortedAccordingTo(java.util.Comparator.reverseOrder());
         assertThat(run.warnings()).singleElement().asString().contains("No NSE price band list or band change report");
+    }
+
+    @Test
+    void runsLevelOneOnTheModelTheUserChose() {
+        levelOneModel = "openrouter:anthropic/claude-haiku-5.5";
+        LevelOneRun run = levelOne("09:10", 50);
+        assertThat(levelOneUser).isEqualTo(USER);
+        assertThat(run.model()).isEqualTo("openrouter:anthropic/claude-haiku-5.5");
     }
 
     @Test
@@ -406,7 +416,10 @@ class PreOpenScalpServiceTest {
             }
         }, clock);
         return new PreOpenScalpService((user, date) -> date.equals(fileDate) ? rows : List.of(), approvals, bands,
-                bandList, user -> levelOne(), levelTwo(), (context, instruments) -> instruments.stream()
+                bandList, user -> {
+            levelOneUser = user;
+            return levelOne();
+        }, levelTwo(), (context, instruments) -> instruments.stream()
                 .map(instrument -> new LiveMarketDataInstrument(instrument, "NSE:" + instrument.symbol() + "-EQ",
                         MarketDataInstrumentKind.EQUITY)).toList(), (context, request) -> {
             historyRequests.add(request);
@@ -416,7 +429,7 @@ class PreOpenScalpServiceTest {
 
     private PreOpenLevelOnePort levelOne() {
         return new PreOpenLevelOnePort() {
-            @Override public String model() { return "ollama:test"; }
+            @Override public String model() { return levelOneModel; }
             @Override public List<Selection> select(List<Mover> gainers, int gainerCount, List<Mover> losers,
                     int loserCount) {
                 sentGainers = gainers;

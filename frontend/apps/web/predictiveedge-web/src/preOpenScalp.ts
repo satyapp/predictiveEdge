@@ -124,10 +124,11 @@ export const runPreOpenLevelTwo = (accessToken: string, runId: string, brokerAcc
 
 /**
  * How many Level 2 stocks are analysed at the same time. Each stock is still its own request, so the model never
- * mixes two stocks. Four stays well inside FYERS's history limit of 10 requests a second and the browser's six
- * connections per site, which leaves room for the rest of the page.
+ * mixes two stocks. Six is the most a browser sends at once to one site over HTTP/1.1, which is how the web app is
+ * served; more would only wait in the browser. Each request spends seconds in Haiku and makes only a few FYERS calls,
+ * so six stay inside FYERS's history limit of 10 requests a second.
  */
-export const LEVEL_TWO_PARALLEL_REQUESTS = 4;
+export const LEVEL_TWO_PARALLEL_REQUESTS = 6;
 
 /**
  * Analyses up to {@link parallel} stocks at a time, starting them in the given order, and reports each result as soon
