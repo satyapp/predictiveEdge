@@ -28,6 +28,19 @@ public class JdbcPreOpenAuctionStore implements PreOpenAuctionPublicationPort, P
         this.jdbc = Objects.requireNonNull(jdbc, "JDBC template is required");
     }
 
+    private static final String INSERT = """
+            insert into market_intelligence.pre_open_auction_snapshot (
+              snapshot_id,user_id,broker_account_id,venue,symbol,series,trading_date,
+              previous_close,auction_price,auction_volume,auction_turnover,best_bid,best_ask,
+              observed_at,received_at,evidence_hash)
+            values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            on conflict (snapshot_id) do nothing
+            """;
+    /** Rows sent to the database per JDBC batch. */
+    private static final int BATCH_SIZE = 500;
+    /** Below this many rows, hashing on one thread is cheaper than handing work to the common pool. */
+    private static final int PARALLEL_THRESHOLD = 100;
+
     @Override
     @Transactional
     public PreOpenAuctionSnapshot publish(
@@ -36,23 +49,54 @@ public class JdbcPreOpenAuctionStore implements PreOpenAuctionPublicationPort, P
         String accountId = required(brokerAccountId, "Broker account id");
         Objects.requireNonNull(observation, "Observation is required");
         Objects.requireNonNull(receivedAt, "Receipt timestamp is required");
+        PreOpenAuctionSnapshot snapshot = snapshot(userId, accountId, observation, receivedAt);
+        jdbc.update(INSERT, row(snapshot));
+        return snapshot;
+    }
+
+    /**
+     * Stores a whole file of observations in one transaction with batched inserts. Hashing every row is the only
+     * CPU work, so it runs on parallel threads for large files; the database write stays on the request thread.
+     */
+    @Override
+    @Transactional
+    public List<PreOpenAuctionSnapshot> publishAll(
+            UUID userId, String brokerAccountId, List<PreOpenAuctionObservation> observations, Instant receivedAt) {
+        // File-level values are the same for every row, so they are checked once per upload, not once per row.
+        Objects.requireNonNull(userId, "User id is required");
+        String accountId = required(brokerAccountId, "Broker account id");
+        Objects.requireNonNull(receivedAt, "Receipt timestamp is required");
+        Objects.requireNonNull(observations, "Observations are required");
+        observations.forEach(value -> Objects.requireNonNull(value, "Observation is required"));
+        var stream = observations.size() >= PARALLEL_THRESHOLD ? observations.parallelStream() : observations.stream();
+        List<PreOpenAuctionSnapshot> snapshots = stream
+                .map(value -> snapshot(userId, accountId, value, receivedAt))
+                .toList();
+        for (int from = 0; from < snapshots.size(); from += BATCH_SIZE) {
+            jdbc.batchUpdate(INSERT, snapshots.subList(from, Math.min(from + BATCH_SIZE, snapshots.size()))
+                    .stream().map(JdbcPreOpenAuctionStore::row).toList());
+        }
+        return snapshots;
+    }
+
+    /** Builds one row's snapshot. Callers have already checked the file-level values (user, account, receipt time). */
+    private static PreOpenAuctionSnapshot snapshot(
+            UUID userId, String accountId, PreOpenAuctionObservation observation, Instant receivedAt) {
         if (receivedAt.isBefore(observation.observedAt()))
             throw new IllegalArgumentException("Receipt timestamp cannot precede observation timestamp");
         String hash = evidenceHash(userId, accountId, observation, receivedAt);
         UUID snapshotId = UUID.nameUUIDFromBytes(hash.getBytes(UTF_8));
-        jdbc.update("""
-                insert into market_intelligence.pre_open_auction_snapshot (
-                  snapshot_id,user_id,broker_account_id,venue,symbol,series,trading_date,
-                  previous_close,auction_price,auction_volume,auction_turnover,best_bid,best_ask,
-                  observed_at,received_at,evidence_hash)
-                values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                on conflict (snapshot_id) do nothing
-                """, snapshotId, userId, accountId, observation.venue(), observation.symbol(),
-                observation.series(), observation.tradingDate(), observation.previousClose(),
-                observation.auctionPrice(), observation.auctionVolume(), observation.auctionTurnover(),
-                observation.bestBid(), observation.bestAsk(), Timestamp.from(observation.observedAt()),
-                Timestamp.from(receivedAt), hash);
         return new PreOpenAuctionSnapshot(snapshotId, userId, accountId, observation, receivedAt, hash);
+    }
+
+    private static Object[] row(PreOpenAuctionSnapshot snapshot) {
+        PreOpenAuctionObservation observation = snapshot.observation();
+        return new Object[] {snapshot.snapshotId(), snapshot.userId(), snapshot.brokerAccountId(),
+                observation.venue(), observation.symbol(), observation.series(), observation.tradingDate(),
+                observation.previousClose(), observation.auctionPrice(), observation.auctionVolume(),
+                observation.auctionTurnover(), observation.bestBid(), observation.bestAsk(),
+                Timestamp.from(observation.observedAt()), Timestamp.from(snapshot.receivedAt()),
+                snapshot.evidenceHash()};
     }
 
     @Override

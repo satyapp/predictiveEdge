@@ -35,8 +35,9 @@ public final class PreOpenCsvAnalysisService {
         var parsed = parser.parse(command.csv(), command.observedAt());
         if (parsed.snapshots().isEmpty())
             throw new IllegalArgumentException("Pre-open CSV has no valid rows to save");
-        parsed.snapshots().forEach(snapshot -> publications.publish(command.userId(), command.brokerAccountId(),
-                observation(snapshot, command.tradingDate()), startedAt));
+        // One bulk write for the whole file: a per-row write cost one transaction and round trip per stock.
+        publications.publishAll(command.userId(), command.brokerAccountId(), parsed.snapshots().stream()
+                .map(snapshot -> observation(snapshot, command.tradingDate())).toList(), startedAt);
         // Most-traded first, so the stored order is the same on every run. This is sorting, not a score.
         List<PreOpenSnapshot> validRows = parsed.snapshots().stream()
                 .sorted(Comparator.comparing(PreOpenSnapshot::auctionTurnover).reversed()

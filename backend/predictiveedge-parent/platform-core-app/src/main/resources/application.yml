@@ -5,6 +5,10 @@ spring:
     url: ${PE_DATABASE_URL:jdbc:postgresql://localhost:5432/predictiveedge}
     username: ${PE_DATABASE_USERNAME:predictiveedge}
     password: ${PE_DATABASE_PASSWORD:local-only-change-me}
+    hikari:
+      data-source-properties:
+        # Lets the PostgreSQL driver send a JDBC batch as multi-row inserts (bulk pre-open CSV saves).
+        reWriteBatchedInserts: true
   data:
     redis:
       host: ${PE_REDIS_HOST:localhost}
@@ -37,6 +41,11 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 100
+        order_inserts: true
   flyway:
     enabled: true
 predictiveedge:
