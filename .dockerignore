@@ -9,4 +9,5 @@
 docs
 *.log
 .env
+backup_before_local.sql
 *API key*.txt

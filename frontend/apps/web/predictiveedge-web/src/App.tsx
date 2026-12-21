@@ -145,12 +145,6 @@ function VerifyForm({ registration, onComplete }: { registration: Registration; 
   </section>;
 }
 
-function Workspace({ session, onSignedOut }: { session: AuthSession; onSignedOut: () => void }) {
-  const [busy, setBusy] = useState(false);
-  async function signOut() { setBusy(true); try { await logout(session.accessToken); } finally { onSignedOut(); } }
-  return <main className="workspace"><header><Brand /><button className="secondary" onClick={signOut} disabled={busy}>Sign out</button></header><section className="welcome"><span className="success">✓</span><p className="eyebrow">IDENTITY VERIFIED</p><h1>Welcome, {session.user.displayName}</h1><p>Your email and mobile number are verified. Broker connection remains the next, separate integration phase.</p><div className="identity-summary"><span><small>EMAIL</small>{session.user.email}</span><span><small>MOBILE</small>{session.user.mobileNumber}</span></div></section></main>;
-}
-
 function BrokerWorkspace({ session, onSignedOut }: { session: AuthSession; onSignedOut: () => void }) {
   const [busy, setBusy] = useState(false);
   const [workspacePage, setWorkspacePage] = useState<WorkspacePage>('SEARCH');

@@ -27,6 +27,7 @@ Thumbs.db
 *.log
 .mvn-cache/
 .pnpm-store/
+/backup_before_local.sql
 
 # Local architecture bundles retained as reference material
 docs/architecture/*.zip
@@ -35,13 +36,3 @@ docs/architecture/PredictiveEdge_Phase1_Deliverables/
 
 *.tsbuildinfo
 /.tmp
-/backend/predictiveedge-parent/chart-intelligence-infrastructure/*
-!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/
-/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/*
-!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/
-/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/*
-!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/
-/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/*
-!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/prompts/
-/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/prompts/*
-!/backend/predictiveedge-parent/chart-intelligence-infrastructure/src/main/resources/prompts/level1/

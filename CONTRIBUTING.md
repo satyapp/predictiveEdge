@@ -55,10 +55,13 @@ Every contribution should follow these principles:
 
 # Branching Strategy
 
+Base regular development branches on `MVP2` and target it in pull requests. For a defect in the MVP1 release, create a `bugfix/` branch from `main` and open a pull request into `main`.
+
 Use the following branch naming convention:
 
 ```text
 main
+MVP2
 
 feature/<feature-name>
 
@@ -115,7 +118,7 @@ security: encrypt stored broker credentials
 
 Before opening a Pull Request:
 
-* Rebase on the latest `main` branch.
+* Rebase on the latest commit of the pull request's target branch.
 * Ensure the project builds successfully.
 * Ensure all tests pass.
 * Update documentation if required.
