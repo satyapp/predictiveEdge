@@ -225,6 +225,8 @@ class StageOneIntelligenceEvidenceCollectorTest {
                     BigDecimal.ONE, BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 100L, null);
             var source = new HistoricalCandleEvidenceConnector(EvidenceSource.FYERS, Set.of(EvidenceDomain.MARKET_DATA),
                     (context, request) -> {
+                        // The prior-session request ends at this session's open and is always five-minute.
+                        if (request.to().equals(Instant.parse("2026-11-14T03:45:00Z"))) return List.of(priorDay);
                         assertThat(request.interval()).isEqualTo(afternoon ? CandleInterval.FIVE_MINUTES : CandleInterval.THREE_MINUTES);
                         assertThat(request.from()).isEqualTo(Instant.parse("2026-11-14T03:45:00Z"));
                         return List.of(priorDay, closed, open);
@@ -243,8 +245,61 @@ class StageOneIntelligenceEvidenceCollectorTest {
                 assertThat(market.path("observedAt").asText()).isEqualTo(CUTOFF.toString());
                 assertThat(market.path("completed_bars").asInt()).isEqualTo(1);
                 assertThat(market.path("bars")).hasSize(realtime ? 2 : 1);
+                assertThat(market.at("/prior_sessions/sessions")).hasSize(1);
             }
         }
+    }
+
+    @Test
+    void addsTheLastThreeCompletedSessionsAsFiveMinuteBarsNextToTheSessionBars() {
+        var instrument = new Instrument("NSE", "INFY");
+        var broker = BrokerContext.withoutCredentials(UUID.randomUUID(), "test-broker");
+        var requests = new CopyOnWriteArrayList<org.predictiveedge.broker.domain.HistoricalDataRequest>();
+        var source = new HistoricalCandleEvidenceConnector(EvidenceSource.FYERS, Set.of(EvidenceDomain.MARKET_DATA),
+                (context, request) -> {
+                    requests.add(request);
+                    if (!request.to().equals(Instant.parse("2026-11-14T03:45:00Z"))) {
+                        return List.of(bar(instrument, "2026-11-14T05:00:00Z", "100"));
+                    }
+                    return List.of(
+                            bar(instrument, "2026-11-09T04:00:00Z", "90"),  // oldest session: dropped
+                            bar(instrument, "2026-11-10T03:45:00Z", "91"),
+                            bar(instrument, "2026-11-10T03:40:00Z", "1"),   // 09:10 IST pre-open: dropped
+                            bar(instrument, "2026-11-12T09:55:00Z", "93"),  // 15:25 IST, last regular bar
+                            bar(instrument, "2026-11-12T03:45:00Z", "92"),
+                            bar(instrument, "2026-11-13T03:45:00Z", "94"),
+                            bar(instrument, "2026-11-13T04:00:00Z", "95"));
+                });
+        var connector = new CompositeIntelligenceDataConnector(List.of(source),
+                Clock.fixed(CUTOFF.plusSeconds(300), ZoneOffset.UTC));
+        var collector = new StageOneIntelligenceEvidenceCollector(connector, new ObjectMapper(),
+                (context, values) -> List.of(new LiveMarketDataInstrument(instrument, "NSE:INFY-EQ", MarketDataInstrumentKind.EQUITY)));
+
+        var result = collector.collect(List.of("INFY"), CUTOFF, broker, new InMemoryEvidenceStage(), true,
+                IntradayInterval.at(CUTOFF.plusSeconds(1)));
+
+        assertThat(requests).anySatisfy(request -> {
+            assertThat(request.interval()).isEqualTo(CandleInterval.FIVE_MINUTES);
+            assertThat(request.from()).isEqualTo(Instant.parse("2026-11-04T03:45:00Z"));
+            assertThat(request.to()).isEqualTo(Instant.parse("2026-11-14T03:45:00Z"));
+        });
+        var market = result.at("/stocks/0/evidence_by_domain/MARKET_DATA/0/payload");
+        assertThat(market.path("bars")).hasSize(1);
+        var prior = market.path("prior_sessions");
+        assertThat(prior.path("bar_interval").asText()).isEqualTo("5M");
+        assertThat(prior.path("sessions").findValuesAsText("date"))
+                .containsExactly("2026-11-10", "2026-11-12", "2026-11-13");
+        assertThat(prior.at("/sessions/0/bar_count").asInt()).isEqualTo(1);
+        assertThat(prior.at("/sessions/1/bars/0/0").asText()).isEqualTo("09:15");
+        assertThat(prior.at("/sessions/1/bars/1/0").asText()).isEqualTo("15:25");
+        assertThat(prior.at("/sessions/1/open").decimalValue()).isEqualByComparingTo("92");
+        assertThat(prior.at("/sessions/1/close").decimalValue()).isEqualByComparingTo("93");
+        assertThat(prior.at("/sessions/2/high").decimalValue()).isEqualByComparingTo("95");
+    }
+
+    private static Candle bar(Instrument instrument, String start, String price) {
+        var value = new BigDecimal(price);
+        return new Candle(instrument, Instant.parse(start), value, value, value, value, 10L, null);
     }
 
     /** Writes nothing useful and returns a fixed row, so the test can tell whether collation reads the stage. */

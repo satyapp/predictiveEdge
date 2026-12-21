@@ -3,12 +3,14 @@ package org.predictiveedge.chart.infrastructure;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -19,6 +21,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -26,6 +29,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import org.predictiveedge.chart.application.StageOneActivityStore;
 import org.predictiveedge.decision.domain.DecisionResourceType;
 import org.predictiveedge.broker.domain.Candle;
@@ -68,8 +72,14 @@ final class StageOneIntelligenceEvidenceCollector {
             .filter(domain -> !NOT_FETCHED_FOR_INTRADAY.contains(domain)).toList();
     /** Calendar days of daily candles requested for historical evidence (FYERS allows up to 366 per call). */
     static final int DAILY_HISTORY_DAYS = 90;
+    /** Completed sessions before the cutoff's session whose five-minute bars go with the market data. */
+    static final int PRIOR_SESSIONS = 3;
+    /** Calendar days searched for those sessions: enough to span weekends and exchange holidays. */
+    static final int PRIOR_SESSION_LOOKBACK_DAYS = 10;
     private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
+    private static final LocalTime NSE_EQUITY_OPEN = LocalTime.of(9, 15);
     private static final LocalTime NSE_EQUITY_CLOSE = LocalTime.of(15, 30);
+    private static final DateTimeFormatter BAR_TIME = DateTimeFormatter.ofPattern("HH:mm");
     record IntradayInterval(CandleInterval candleInterval, int minutes) {
         private static final LocalTime SWITCH_TIME = LocalTime.of(11, 30);
 
@@ -199,8 +209,94 @@ final class StageOneIntelligenceEvidenceCollector {
         };
         var results = connector.fetch(domain, new EvidenceQuery(symbol, query(domain, symbol), cutoff, brokerContext,
                 history, Map.of()));
-        results.forEach(value -> values.add(provider(value, cutoff, realTime, interval)));
+        ObjectNode priorSessions = domain == EvidenceDomain.MARKET_DATA && history != null
+                ? priorSessions(symbol, cutoff, brokerContext) : null;
+        results.forEach(value -> {
+            ObjectNode row = provider(value, cutoff, realTime, interval);
+            if (priorSessions != null && row.path("payload") instanceof ObjectNode payload
+                    && payload.has("bar_status_reference")) payload.set("prior_sessions", priorSessions.deepCopy());
+            values.add(row);
+        });
         stage.write(symbol, domain, values);
+    }
+
+    /**
+     * Five-minute bars of the last {@link #PRIOR_SESSIONS} completed sessions before the cutoff's session, or null
+     * when no source returned them. They are fetched separately from the session's own bars, which may be 3-minute.
+     */
+    private ObjectNode priorSessions(String symbol, Instant cutoff, BrokerContext brokerContext) {
+        HistoricalDataRequest request = priorSessionsRequest(symbol, cutoff, brokerContext);
+        if (request == null) return null;
+        var results = connector.fetch(EvidenceDomain.MARKET_DATA, new EvidenceQuery(symbol,
+                query(EvidenceDomain.MARKET_DATA, symbol), cutoff, brokerContext, request, Map.of()));
+        for (ProviderEvidence value : results) {
+            if (value.status() == EvidenceFetchStatus.SUCCESS && value.payload() instanceof List<?> rows
+                    && !rows.isEmpty() && rows.getFirst() instanceof Candle) {
+                return priorSessionsView(rows.stream().map(Candle.class::cast).toList(),
+                        LocalDate.ofInstant(cutoff, MARKET_ZONE));
+            }
+        }
+        return null;
+    }
+
+    /** Five-minute candles from {@link #PRIOR_SESSION_LOOKBACK_DAYS} days back up to this session's open. */
+    private HistoricalDataRequest priorSessionsRequest(String symbol, Instant cutoff, BrokerContext brokerContext) {
+        if (instruments == null || brokerContext == null) return null;
+        LocalDate session = LocalDate.ofInstant(cutoff, MARKET_ZONE);
+        Instant from = session.minusDays(PRIOR_SESSION_LOOKBACK_DAYS).atTime(NSE_EQUITY_OPEN).atZone(MARKET_ZONE).toInstant();
+        Instant to = session.atTime(NSE_EQUITY_OPEN).atZone(MARKET_ZONE).toInstant();
+        try {
+            var resolved = instruments.resolve(brokerContext, List.of(new Instrument("NSE", symbol))).getFirst();
+            return new HistoricalDataRequest(resolved.instrument(), resolved.providerInstrumentId(),
+                    CandleInterval.FIVE_MINUTES, from, to, false, false);
+        } catch (RuntimeException unresolved) {
+            return null;
+        }
+    }
+
+    /**
+     * Regular-session five-minute bars of the latest completed sessions before {@code session}, oldest first. Each
+     * session lists its own high, low and close next to its bars, with bar times in IST.
+     */
+    private ObjectNode priorSessionsView(List<Candle> candles, LocalDate session) {
+        TreeMap<LocalDate, List<Candle>> byDate = candles.stream()
+                .filter(candle -> {
+                    var at = candle.timestamp().atZone(MARKET_ZONE);
+                    return at.toLocalDate().isBefore(session) && !at.toLocalTime().isBefore(NSE_EQUITY_OPEN)
+                            && at.toLocalTime().isBefore(NSE_EQUITY_CLOSE);
+                })
+                .sorted(Comparator.comparing(Candle::timestamp))
+                .collect(Collectors.groupingBy(candle -> LocalDate.ofInstant(candle.timestamp(), MARKET_ZONE),
+                        TreeMap::new, Collectors.toList()));
+        if (byDate.isEmpty()) return null;
+        while (byDate.size() > PRIOR_SESSIONS) byDate.pollFirstEntry();
+        ObjectNode view = json.createObjectNode();
+        view.put("bar_interval", "5M");
+        view.put("bar_format", "[bar start time IST, open, high, low, close, volume]");
+        view.put("usage", "Completed earlier sessions, oldest first, for multi-day context such as prior highs and"
+                + " lows, tested levels, trend and typical volume. They are not part of the current session: do not"
+                + " use them for session VWAP, the opening range or current-session bar counts.");
+        ArrayNode sessions = view.putArray("sessions");
+        byDate.forEach((date, bars) -> {
+            ObjectNode day = sessions.addObject();
+            day.put("date", date.toString());
+            day.put("bar_count", bars.size());
+            day.put("open", price(bars.getFirst().open()));
+            day.put("high", bars.stream().map(Candle::high).max(BigDecimal::compareTo).map(StageOneIntelligenceEvidenceCollector::price).orElseThrow());
+            day.put("low", bars.stream().map(Candle::low).min(BigDecimal::compareTo).map(StageOneIntelligenceEvidenceCollector::price).orElseThrow());
+            day.put("close", price(bars.getLast().close()));
+            day.put("volume", bars.stream().mapToLong(Candle::volume).sum());
+            ArrayNode rows = day.putArray("bars");
+            bars.forEach(candle -> rows.addArray()
+                    .add(candle.timestamp().atZone(MARKET_ZONE).toLocalTime().format(BAR_TIME))
+                    .add(price(candle.open())).add(price(candle.high())).add(price(candle.low()))
+                    .add(price(candle.close())).add(candle.volume()));
+        });
+        return view;
+    }
+
+    private static BigDecimal price(BigDecimal value) {
+        return value.setScale(2, RoundingMode.HALF_UP);
     }
 
     /** Waits for every future, then rethrows the first failure with its original type. */
